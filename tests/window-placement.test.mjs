@@ -71,16 +71,30 @@ test('cross-monitor placement corrects clamped sizes with bounded retries', () =
 	}
 });
 
-test('Dock space stays reserved on the primary display when the Dock migrates', () => {
+test('Dock space stays reserved on the primary display at each Dock edge', () => {
+	for (const dock of [
+		{ name: 'bottom', frame: { x: 1280, y: 0, w: 2560, h: 1370 }, expected: { x: 0, y: 24, w: 1280, h: 706 } },
+		{ name: 'left', frame: { x: 1350, y: 0, w: 2490, h: 1440 }, expected: { x: 70, y: 24, w: 1210, h: 776 } },
+		{ name: 'right', frame: { x: 1280, y: 0, w: 2490, h: 1440 }, expected: { x: 0, y: 24, w: 1210, h: 776 } }
+	]) {
+		const state = fixture(0);
+		const [primary, secondary] = state.screens;
+		primary.frame = { x: 0, y: 24, w: 1280, h: 776 };
+		secondary.frame = dock.frame;
+		assert.deepEqual({ ...state.manager.usableFrame(primary) }, dock.expected, `${dock.name} Dock inset`);
+		assert.deepEqual({ ...state.manager.usableFrame(secondary) }, { ...secondary.fullFrame }, 'secondary bounds remain unchanged');
+	}
+});
+
+test('usable frame matches the built-in display menu bar and Dock insets', () => {
 	const state = fixture(0);
-	const [primary, secondary] = state.screens;
-	const frames = () => state.screens.map(screen => ({ ...state.manager.usableFrame(screen) }));
-	primary.frame = { x: 0, y: 0, w: 1280, h: 730 };
-	const dockOnPrimary = frames();
-	primary.frame = { ...primary.fullFrame };
-	secondary.frame = { x: 1280, y: 0, w: 2560, h: 1370 };
-	assert.deepEqual(frames(), dockOnPrimary);
-	assert.deepEqual(dockOnPrimary, [{ x: 0, y: 0, w: 1280, h: 730 }, { ...secondary.fullFrame }]);
+	state.screens.splice(1);
+	const [screen] = state.screens;
+	screen.fullFrame = { x: 0, y: 0, w: 1512, h: 982 };
+	screen.frame = { x: 0, y: 33, w: 1512, h: 901 };
+	globalThis.hs.screen.primary = () => screen;
+	assert.deepEqual({ ...state.manager.usableFrame(screen) }, { x: 0, y: 33, w: 1512, h: 901 });
+	assert.deepEqual({ ...state.manager.layoutFrame(screen, sizes.full) }, { x: 8, y: 41, w: 1496, h: 885 });
 });
 
 test('correctly aligned windows receive no redundant frame writes', () => {
