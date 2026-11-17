@@ -4,7 +4,9 @@ import test from 'node:test';
 
 const require = createRequire(import.meta.url);
 const { default: SDCWindows } = require('../compiled/lib/SDCWindows.js');
+const { detectDeskSetup } = require('../compiled/lib/defaults.js');
 const { sizes } = require('../compiled/lib/window-sizes.js');
+const { windowLayout } = require('../compiled/lib/window-layout.js');
 
 function fixture(rejections = 1) {
 	const source = { id: 1, frame: { x: 0, y: 0, w: 1280, h: 800 }, fullFrame: { x: 0, y: 0, w: 1280, h: 800 } };
@@ -57,6 +59,21 @@ function fixture(rejections = 1) {
 		}
 	};
 }
+
+test('desk setup detects an additional display even when its ID is not configured', () => {
+	const state = fixture(0);
+	state.screens[1].name = 'Side Display';
+	assert.equal(detectDeskSetup(state.screens), 'laptopWithSide');
+	assert.equal(detectDeskSetup(state.screens.slice(0, 1)), 'laptop');
+});
+
+test('apps target the RTKFHD display by name in laptop-with-side setup', () => {
+	const state = fixture(0);
+	state.screens[1].name = 'RTKFHD';
+	globalThis.hs.userdefaults.get = key => key === 'deskSetup' ? 'laptopWithSide' : null;
+	const codeLayout = windowLayout.find(layout => layout.apps.includes('Code'));
+	assert.equal(state.manager.chooseScreen(codeLayout.screens), state.screens[1]);
+});
 
 test('cross-monitor placement corrects clamped sizes with bounded retries', () => {
 	for (const rejections of [0, 1, 2, Infinity]) {

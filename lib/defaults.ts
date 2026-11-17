@@ -3,7 +3,7 @@ interface Settings {
 	primaryMonitorName: string;
 	secondaryMonitorMain: string;
 	secondaryMonitorAlt: string;
-	tertiaryMonitorNames: number[];
+	tertiaryMonitorNames: (string | number)[];
 	terminalAppName: string;
 	windowGap: number;
 	deskSetup: string;
@@ -16,7 +16,7 @@ export const defaults: Settings = {
 	primaryMonitorName: '37D8832A-2D66-02CA-B9F7-8F30A301B230',
 	secondaryMonitorMain: 'Studio Display',
 	secondaryMonitorAlt: 'DELL P2415Q',
-	tertiaryMonitorNames: [4128829],
+	tertiaryMonitorNames: ['RTKFHD'],
 	terminalAppName: 'Ghostty',
 	windowGap: 8,
 	deskSetup: 'laptop'
@@ -31,13 +31,16 @@ export const deskLabels: Record<string, string> = {
 };
 export const ignoreTitles = ['MenuBarCover'];
 
+export function matchesScreenIdentifier(screen: HSScreen, identifier: string | number): boolean {
+	return screen.name === identifier || screen.id === identifier || screen.uuid === identifier;
+}
+
 export function detectDeskSetup(screens = hs.screen.all()): string {
-	const matches = (identifier: string | number) => screens.some(screen =>
-		screen.name === identifier || screen.id === identifier || screen.uuid === identifier);
+	const matches = (identifier: string | number) => screens.some(screen => matchesScreenIdentifier(screen, identifier));
 	const hasSideMonitor = setting('tertiaryMonitorNames').some(matches);
 	if (matches(setting('secondaryMonitorMain'))) return 'desk';
 	if (matches(setting('secondaryMonitorAlt'))) return 'deskAlt';
-	return hasSideMonitor ? 'laptopWithSide' : 'laptop';
+	return hasSideMonitor || screens.length > 1 ? 'laptopWithSide' : 'laptop';
 }
 
 export function setting<Key extends keyof Settings>(key: Key): Settings[Key] {

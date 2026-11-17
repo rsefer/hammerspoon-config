@@ -1,4 +1,4 @@
-import { setting, secondaryMonitorNames, deskLabels, ignoreTitles } from './defaults.js';
+import { setting, secondaryMonitorNames, deskLabels, ignoreTitles, matchesScreenIdentifier } from './defaults.js';
 import { sizes, gridWidth, gridHeight, type GridSize } from './window-sizes.js';
 import { browsers } from './browsers.js';
 import { windowLayout, type ScreenOptions, type SizeOptions } from './window-layout.js';
@@ -54,7 +54,7 @@ export default class SDCWindows {
 		const names = Array.isArray(desired) ? desired : [desired];
 		for (const name of names) {
 			if (name == null) continue;
-			const match = hs.screen.all().find(screen => screen.name === name || screen.id === name || screen.uuid === name);
+			const match = hs.screen.all().find(screen => matchesScreenIdentifier(screen, name));
 			if (match) return match;
 		}
 
@@ -222,7 +222,8 @@ export default class SDCWindows {
 		const appName = window.application && window.application.name;
 
 		if (appName === 'Terminal') {
-			const terminalFontSize = setting('tertiaryMonitorNames').includes(targetScreen.id) ? 20 : 14;
+			const tertiary = setting('tertiaryMonitorNames').some(name => matchesScreenIdentifier(targetScreen, name));
+			const terminalFontSize = tertiary ? 20 : 14;
 			hs.osascript.applescript(`tell application "Terminal" to set the font size of window 1 to ${terminalFontSize}`);
 		}
 		window.frame = frame;
@@ -298,7 +299,7 @@ export default class SDCWindows {
 		const screen = window.screen;
 		const frame = window.frame;
 		if (!screen || !frame) return;
-		const tertiary = setting('tertiaryMonitorNames').includes(screen.id);
+		const tertiary = setting('tertiaryMonitorNames').some(name => matchesScreenIdentifier(screen, name));
 		const screenFrame = this.usableFrame(screen);
 		const width = frame.w / screenFrame.w;
 		const height = frame.h / screenFrame.h;
