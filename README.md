@@ -14,7 +14,9 @@ Imports retain `.js` extensions so the compiled CommonJS modules load correctly.
 
 The build compiles the Raycast gap helper separately with `tsconfig.node.json`
 to keep Node typings isolated from Hammerspoon globals. The window manager runs
-the generated helper under Node. To inspect its output directly after building:
+the generated helper under Node at startup and when Raycast's settings snapshots
+change. Fullscreen windows are skipped when resetting app layouts. To inspect
+the helper's output directly after building:
 
 ```sh
 node compiled/lib/external/raycast-window-gaps.js --json

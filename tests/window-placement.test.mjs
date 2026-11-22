@@ -157,6 +157,30 @@ test('reset places Messages even when name lookup matches its assistant extensio
 	assert.deepEqual(window.frame, state.manager.layoutFrame(state.screens[0], sizes.halves.right));
 });
 
+test('reset skips fullscreen windows but still places other windows', () => {
+	const state = fixture(0);
+	const fullscreen = { ...state.window, id: 21, isFullscreen: true };
+	const originalFrame = fullscreen.frame;
+	const app = {
+		pid: 10, name: 'Code', bundleID: 'com.microsoft.VSCode', isRunning: true,
+		allWindows: [fullscreen, state.window]
+	};
+	globalThis.hs.application.matchingName = name => name === 'Code' ? app : null;
+	globalThis.hs.application.matchingBundleID = () => null;
+	state.manager.resetAllApps(false);
+	state.flush();
+	assert.equal(fullscreen.frame, originalFrame);
+	assert.equal(state.writes(), 1);
+});
+
+test('cross-monitor corrections stop if the window enters fullscreen', () => {
+	const state = fixture();
+	state.manager.placeWindow(state.window, state.destination, sizes.full);
+	state.window.isFullscreen = true;
+	state.flush();
+	assert.equal(state.writes(), 1);
+});
+
 test('new placements cancel stale corrections', () => {
 	const state = fixture();
 	state.manager.placeWindow(state.window, state.destination, sizes.full);
@@ -177,4 +201,95 @@ test('disconnection, app termination, and stop cancel corrections', () => {
 		assert.equal(state.writes(), 1);
 		assert.equal(state.manager.pendingPlacements.size, 0);
 	}
+});
+
+function gapFixture() {
+	const state = fixture(0);
+	const tasks = [];
+	let callback;
+	let destroyed = false;
+	const watcher = {
+		setCallback(fn) { callback = fn; return this; },
+		start() { return this; },
+		destroy() { destroyed = true; }
+	};
+	globalThis.hs.fs = {
+		homeDirectory: () => '/home/test',
+		createPathWatcher(path) {
+			assert.equal(path, '/home/test/Library/Application Support');
+			return watcher;
+		}
+	};
+	globalThis.hs.appinfo = { configDir: '/config', environment: {} };
+	globalThis.hs.task = {
+		create(_executable, _args, complete, _environment, output) {
+			const task = {
+				start() {},
+				terminate() { this.terminated = true; },
+				finish(gaps, exitCode = 0) {
+					output(exitCode === 0 ? 'stdout' : 'stderr', exitCode === 0 ? JSON.stringify(gaps) : 'helper failed');
+					complete(exitCode, 'exit');
+				}
+			};
+			tasks.push(task);
+			return task;
+		}
+	};
+	globalThis.hs.application.on = () => {};
+	globalThis.hs.application.off = () => {};
+	globalThis.hs.application.matchingName = () => null;
+	globalThis.hs.application.matchingBundleID = () => null;
+	state.manager.start();
+	return {
+		...state, tasks,
+		changed(paths, flags = paths.map(() => [])) { callback(paths, flags); },
+		destroyed: () => destroyed
+	};
+}
+
+test('Raycast snapshots trigger refreshes and unrelated changes do not', () => {
+	const state = gapFixture();
+	assert.equal(state.tasks.length, 1);
+	state.tasks[0].finish({ innerGap: 8, outerGap: 8 });
+	state.changed(['/home/test/Library/Application Support/unrelated/file']);
+	assert.equal(state.tasks.length, 1);
+	state.changed(['/home/test/Library/Application Support/com.raycast.macos/cloud-sync/settings-snapshots/new.json']);
+	assert.equal(state.tasks.length, 2);
+	state.tasks[1].finish({ innerGap: 12, outerGap: 16 });
+	assert.deepEqual(state.manager.raycastGaps, { innerGap: 12, outerGap: 16 });
+	state.changed(['/home/test/Library/Application Support'], [['mustScanSubDirs']]);
+	assert.equal(state.tasks.length, 3);
+	state.manager.stop();
+	assert.equal(state.destroyed(), true);
+	assert.equal(state.tasks[2].terminated, true);
+});
+
+test('snapshot changes during a refresh are coalesced and retried after failure', () => {
+	const state = gapFixture();
+	const snapshotDir = '/home/test/Library/Application Support/com.raycast.macos/cloud-sync/settings-snapshots';
+	state.changed([snapshotDir]);
+	state.changed([`${snapshotDir}/new.json`]);
+	assert.equal(state.tasks.length, 1);
+	const originalWarn = console.warn;
+	const warnings = [];
+	console.warn = message => warnings.push(message);
+	try {
+		state.tasks[0].finish(null, 1);
+		assert.match(warnings[0], /helper failed/);
+	} finally {
+		console.warn = originalWarn;
+	}
+	assert.equal(state.tasks.length, 2);
+	state.tasks[1].finish({ innerGap: 10, outerGap: 11 });
+	assert.deepEqual(state.manager.raycastGaps, { innerGap: 10, outerGap: 11 });
+	state.manager.stop();
+});
+
+test('stopping cancels queued gap refreshes and ignores stale completions', () => {
+	const state = gapFixture();
+	state.changed(['/home/test/Library/Application Support/com.raycast.macos']);
+	state.manager.stop();
+	state.tasks[0].finish({ innerGap: 20, outerGap: 20 });
+	assert.equal(state.tasks.length, 1);
+	assert.deepEqual(state.manager.raycastGaps, { innerGap: 8, outerGap: 8 });
 });

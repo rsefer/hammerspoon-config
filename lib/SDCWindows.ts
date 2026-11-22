@@ -3,7 +3,6 @@ import { sizes, gridWidth, gridHeight, type GridSize } from './window-sizes.js';
 import { browsers } from './browsers.js';
 import { windowLayout, type ScreenOptions, type SizeOptions } from './window-layout.js';
 import { initAlert } from './alerts.js';
-const gapRefreshInterval = 30;
 
 export default class SDCWindows {
 	currentDeskSetup: string;
@@ -17,9 +16,10 @@ export default class SDCWindows {
 	raycastGaps: { innerGap: number; outerGap: number };
 	gapRefreshEnabled: boolean;
 	gapRefreshPending: boolean;
+	gapRefreshQueued: boolean;
 	gapRefreshGeneration: number;
 	gapRefreshTask: HSTask | null;
-	gapRefreshTimer: HSTimer | null;
+	gapWatcher: HSPathWatcher | null;
 	lastGapRefreshError: string | null;
 	pendingPlacements: Map<string, HSTimer>;
 	deskSetupAlert: HSUIAlert | null;
@@ -35,9 +35,10 @@ export default class SDCWindows {
 		};
 		this.gapRefreshEnabled = false;
 		this.gapRefreshPending = false;
+		this.gapRefreshQueued = false;
 		this.gapRefreshGeneration = 0;
 		this.gapRefreshTask = null;
-		this.gapRefreshTimer = null;
+		this.gapWatcher = null;
 		this.lastGapRefreshError = null;
 		this.pendingPlacements = new Map();
 		this.deskSetupAlert = null;
@@ -105,7 +106,11 @@ export default class SDCWindows {
 	}
 
 	refreshRaycastGaps() {
-		if (!this.gapRefreshEnabled || this.gapRefreshPending) return;
+		if (!this.gapRefreshEnabled) return;
+		if (this.gapRefreshPending) {
+			this.gapRefreshQueued = true;
+			return;
+		}
 
 		const generation = this.gapRefreshGeneration;
 		const helperPath = `${hs.appinfo.configDir}/compiled/lib/external/raycast-window-gaps.js`;
@@ -130,12 +135,11 @@ export default class SDCWindows {
 					this.gapRefreshPending = false;
 					if (!this.gapRefreshEnabled) return;
 
-					if (exitCode !== 0) {
-						this.logGapRefreshError(stderr.trim() || `helper exited with ${reason}`);
-						return;
-					}
-
 					try {
+						if (exitCode !== 0) {
+							this.logGapRefreshError(stderr.trim() || `helper exited with ${reason}`);
+							return;
+						}
 						const gaps = JSON.parse(stdout) as { innerGap: number; outerGap: number };
 						if (!Number.isFinite(gaps.innerGap) || !Number.isFinite(gaps.outerGap) || gaps.innerGap < 0 || gaps.outerGap < 0) {
 							throw new Error('helper returned invalid gap values');
@@ -146,6 +150,11 @@ export default class SDCWindows {
 						if (changed) this.resetAllApps(false);
 					} catch (error) {
 						this.logGapRefreshError(error instanceof Error ? error.message : String(error));
+					} finally {
+						if (this.gapRefreshQueued) {
+							this.gapRefreshQueued = false;
+							this.refreshRaycastGaps();
+						}
 					}
 				},
 				environment,
@@ -235,7 +244,7 @@ export default class SDCWindows {
 			const timer = hs.timer.doAfter(0.2, () => {
 				this.pendingPlacements.delete(placementKey);
 				const destination = hs.screen.all().find(candidate => candidate.id === targetScreen.id);
-				if (!destination || !movedWindow.screen || movedWindow.application?.isRunning === false) return;
+				if (!destination || !movedWindow.screen || movedWindow.isFullscreen || movedWindow.application?.isRunning === false) return;
 				const settledFrame = this.layoutFrame(destination, targetSize);
 				if (this.windowMatchesFrame(movedWindow, destination, settledFrame)) return;
 				movedWindow.frame = settledFrame;
@@ -249,7 +258,9 @@ export default class SDCWindows {
 	appMove(app: HSApplication | null, screen: HSScreen | null, size: GridSize) {
 		if (!app || !app.name || !app.isRunning) return;
 		if (ignoreTitles.includes(app.name)) return;
-		app.allWindows.forEach(window => this.placeWindow(window, screen, size));
+		app.allWindows.forEach(window => {
+			if (!window.isFullscreen) this.placeWindow(window, screen, size);
+		});
 	}
 
 	processCreatedWindow(app: HSApplication | null, element: HSAXElement | null) {
@@ -378,7 +389,20 @@ export default class SDCWindows {
 		if (this.appListener) return this;
 		this.gapRefreshEnabled = true;
 		this.gapRefreshGeneration += 1;
-		this.gapRefreshTimer = hs.timer.doEvery(gapRefreshInterval, () => this.refreshRaycastGaps());
+		const supportDir = `${hs.fs.homeDirectory()}/Library/Application Support`;
+		const snapshotDir = `${supportDir}/com.raycast.macos/cloud-sync/settings-snapshots`;
+		try {
+			this.gapWatcher = hs.fs.createPathWatcher(supportDir);
+			this.gapWatcher.setCallback((paths, flags) => {
+				const relevant = paths.some((path, index) =>
+					path === snapshotDir || path.startsWith(`${snapshotDir}/`) || snapshotDir.startsWith(`${path}/`) ||
+					flags[index]?.some(flag => ['mustScanSubDirs', 'userDropped', 'kernelDropped', 'rootChanged'].includes(flag))
+				);
+				if (relevant) this.refreshRaycastGaps();
+			}).start();
+		} catch (error) {
+			console.warn(`[SDCWindows] Could not watch Raycast snapshots: ${error instanceof Error ? error.message : String(error)}`);
+		}
 		this.refreshRaycastGaps();
 		this.appListener = app => this.watchApp(app);
 		this.appTerminateListener = app => this.unwatchApp(app);
@@ -394,11 +418,12 @@ export default class SDCWindows {
 		this.gapRefreshGeneration += 1;
 		for (const timer of this.pendingPlacements.values()) timer.stop();
 		this.pendingPlacements.clear();
-		if (this.gapRefreshTimer) this.gapRefreshTimer.stop();
+		if (this.gapWatcher) this.gapWatcher.destroy();
 		if (this.gapRefreshTask) this.gapRefreshTask.terminate();
-		this.gapRefreshTimer = null;
+		this.gapWatcher = null;
 		this.gapRefreshTask = null;
 		this.gapRefreshPending = false;
+		this.gapRefreshQueued = false;
 		if (this.appListener) hs.application.off('didLaunch', this.appListener);
 		if (this.appTerminateListener) hs.application.off('didTerminate', this.appTerminateListener);
 		for (const app of hs.application.runningApplications()) this.unwatchApp(app);
