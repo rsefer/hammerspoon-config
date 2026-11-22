@@ -15,7 +15,7 @@ const browserApps = browsers.flatMap(app => [app.bundleID, app.name]);
 export const windowLayout: WindowLayout[] = [
 	{
 		apps: browserApps.concat([
-			'SDC RSS', 'com.apple.Music', 'Spotify', 'Photos', 'App Store', 'Coda', 'com.apple.TV',
+			'SDC RSS', 'com.apple.Music', 'Photos', 'App Store', 'Coda', 'com.apple.TV',
 			'com.apple.news', 'com.apple.podcasts', 'Postman', 'Shortcuts', 'Weather', 'io.robbie.HomeAssistant'
 		]),
 		screens: { deskAlt: defaults.secondaryMonitorAlt, desk: null, laptopWithSide: null, laptop: null },
