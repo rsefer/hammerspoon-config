@@ -3,7 +3,7 @@
   "private": true,
   "scripts": {
     "build": "tsc && tsc -p tsconfig.node.json",
-    "update:hammerspoon": "node scripts/update-hammerspoon.mjs",
+    "update:hammerspoon": "node scripts/update-hammerspoon.mjs --pre",
     "docs:typescript": "node scripts/update-hammerspoon-types.mjs",
     "test": "npm run build && node --test tests/*.test.mjs",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.node.json --noEmit",
