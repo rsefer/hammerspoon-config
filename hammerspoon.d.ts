@@ -8793,6 +8793,55 @@ declare namespace hs.power {
  *     console.log("Display configuration changed:", hs.screen.all().length, "screens");
  * });
  * ```
+ *
+ * ## Spaces
+ *
+ * Each screen has its own ordered list of spaces (Mission Control's desktops and fullscreen
+ * apps), and shows one of them at a time: its *current* space. Every space belongs to exactly
+ * one screen. The *focused* space is the current space of whichever screen has keyboard focus.
+ * So a screen has `spaces` and a `currentSpace`, every `HSSpace` knows its `screen`, and a
+ * window knows its `spaces` and can `moveToSpace()`.
+ *
+ * This relies on "Displays have separate Spaces" being turned on in System Settings → Desktop &
+ * Dock, which is macOS's default. If it's off, macOS treats all your screens as one, so every
+ * screen reports the same spaces, which belong to the primary screen.
+ *
+ * Spaces are identified by numeric IDs, which last as long as the space does. Each space also
+ * has a UUID, which macOS keeps across logins, so to find the same space in a later session,
+ * save its `uuid` and look it up with `hs.screen.spaceForUUID()`.
+ *
+ * > Warning: macOS has no public API for Spaces. Hammerspoon uses private functions from
+ * > Apple's SkyLight framework, which Apple can change or remove in any macOS update without
+ * > notice. If that happens, Spaces features may stop working or return wrong results.
+ * > `hs.screen.spacesAvailable()` reports whether the private functions could be found at all,
+ * > but it can't detect one whose behaviour has changed.
+ *
+ * Adding, removing, and switching spaces works by briefly opening Mission Control and clicking
+ * its buttons through the Accessibility API, since only macOS itself can make those changes.
+ * These need Accessibility permission, return Promises, and visibly open Mission Control. They
+ * depend on Mission Control's undocumented internal UI, so they can break in a macOS update too.
+ * Moving a window to another space doesn't need Mission Control.
+ *
+ * ```javascript
+ * // Switch the main screen to its next space
+ * const spaces = hs.screen.main().spaces
+ * const index = spaces.findIndex(s => s.isCurrent)
+ * spaces[(index + 1) % spaces.length].goto()
+ *
+ * // Add a desktop, then remove it again
+ * hs.screen.main().addSpace()
+ *     .then(space => space.remove())
+ *     .catch(err => console.error(err))
+ *
+ * // Send the focused window to the main screen's last desktop
+ * const desktops = hs.screen.main().spaces.filter(s => s.type === "desktop")
+ * hs.window.focusedWindow().moveToSpace(desktops[desktops.length - 1])
+ *
+ * // Watch for screens switching space
+ * hs.screen.on('spaceChange', ({ screen, from, to }) => {
+ *     console.log(screen.name + " switched to space " + to.id)
+ * })
+ * ```
  */
 declare namespace hs.screen {
     /**
@@ -8815,29 +8864,120 @@ declare namespace hs.screen {
     function primary(): HSScreen | null;
 
     /**
-     * Register a listener that fires whenever the display configuration changes — monitors
-     * connected/disconnected displays, resolution or arrangement changes, or the menu bar moving
-     * to a different display.
-     * @param event The event to listen for (the only event this module emits)
-     * @param listener Called with no arguments when the display configuration changes; call all()/main()/primary() inside it to inspect the new configuration
-     * @throws {Error} Throws an Error on failure; wrap calls in try/catch to handle it.
+     * Whether the private macOS functions Spaces support relies on could be found. If this is
+     * `false`, every Spaces property and function returns an empty or failure result.
+     *
+     * A `true` result does not guarantee every function works - it only means none of them
+     * have been removed. Apple can still change how they behave.
+     * @returns `true` if the private SkyLight functions are available, otherwise `false`
      */
-    function on(event: "change", listener: () => void): void;
+    function spacesAvailable(): boolean;
 
     /**
-     * Remove a previously registered display-configuration listener.
+     * Whether each screen has its own spaces ("Displays have separate Spaces" in System
+     * Settings → Desktop & Dock). Hammerspoon expects it to be on, which is macOS's default. If
+     * it's off, all screens share one set of spaces.
+     * @returns `true` if each screen has its own spaces
+     */
+    function screensHaveSeparateSpaces(): boolean;
+
+    /**
+     * Every space on every screen, screen by screen, each in Mission Control's order. Screens
+     * are in the order macOS lists them, which is also the order Mission Control numbers
+     * desktops in.
+     * @returns An array of HSSpace objects
+     */
+    function allSpaces(): HSSpace[];
+
+    /**
+     * The focused space: the space showing on the screen with keyboard focus
+     * @returns The focused HSSpace, or `null` if it can't be found
+     */
+    function focusedSpace(): HSSpace | null;
+
+    /**
+     * Finds a space by its ID
+     * @param id The space's ID
+     * @returns The HSSpace, or `null` if there's no space with that ID
+     */
+    function spaceForID(id: number): HSSpace | null;
+
+    /**
+     * Finds a space by its UUID. Unlike IDs, macOS keeps space UUIDs across logins, so this
+     * is how to find a space you saved in an earlier session.
+     * @param uuid The space's UUID
+     * @returns The HSSpace, or `null` if there's no space with that UUID
+     */
+    function spaceForUUID(uuid: string): HSSpace | null;
+
+    /**
+     * The names Mission Control shows for each space, such as "Desktop 2" or "Safari". This
+     * opens Mission Control briefly to read them, and needs Accessibility permission. For a
+     * desktop's number without opening Mission Control, use `HSSpace.desktopNumber`.
+     * @returns A Promise that resolves to an object mapping
+     */
+    function missionControlNames(): Promise<Record<string, string>>;
+
+    /**
+     * Opens Mission Control, and keeps it open until `closeMissionControl()`, even across other
+     * Spaces operations that use it. Needs Accessibility permission.
+     * @returns A Promise that resolves once Mission Control is fully open, or
+     */
+    function openMissionControl(): Promise<void>;
+
+    /**
+     * Closes Mission Control, if it's open. Needs Accessibility permission.
+     * @returns A Promise that resolves once Mission Control has fully closed,
+     */
+    function closeMissionControl(): Promise<void>;
+
+    /**
+     * Toggles Mission Control, like pressing its key. This returns straight away; use
+     * `openMissionControl()` or `closeMissionControl()` to know when it has finished.
+     */
+    function toggleMissionControl(): void;
+
+    /**
+     * Toggles App Exposé (the current app's windows, on every space), like its trackpad gesture
+     */
+    function toggleAppExpose(): void;
+
+    /**
+     * Toggles Launchpad
+     */
+    function toggleLaunchpad(): void;
+
+    /**
+     * Toggles Show Desktop, which moves every window aside to reveal the desktop
+     */
+    function toggleShowDesktop(): void;
+
+    /**
+     * Register a listener for screen events.
+     *
+     * `"change"` fires whenever the display configuration changes — monitors connected/disconnected, resolution or arrangement changes, or the menu bar moving to a different display. The listener gets no arguments; call all()/main()/primary() inside it to inspect the new configuration.
+     *
+     * `"spaceChange"` fires whenever a screen switches to a different space. If several screens switch at once, it fires once for each. The listener gets an object with the `screen` that switched (`null` if it has just been disconnected), the space it was showing before (`from`, `null` for a screen that has just been connected), and the space it's showing now (`to`).
+     * @param event The event to listen for
+     * @param listener Called when the event happens; see above for its argument
+     * @throws {Error} Throws an Error on failure; wrap calls in try/catch to handle it.
+     */
+    function on(event: "change" | "spaceChange", listener: (change?: {screen: HSScreen | null, from: HSSpace | null, to: HSSpace}) => void): void;
+
+    /**
+     * Remove a previously registered screen event listener.
      * @param event The event the listener was registered for
      * @param listener The function originally passed to `on`
      */
-    function off(event: "change", listener: () => void): void;
+    function off(event: "change" | "spaceChange", listener: (change?: {screen: HSScreen | null, from: HSSpace | null, to: HSSpace}) => void): void;
 
     /**
-     * Register a listener that fires at most once, the next time the display configuration changes.
+     * Register a listener that fires at most once, the next time a screen event happens. See `on()` for the events.
      * @param event The event to listen for
      * @param listener Called once, then automatically removed
      * @throws {Error} Throws an Error on failure; wrap calls in try/catch to handle it.
      */
-    function once(event: "change", listener: () => void): void;
+    function once(event: "change" | "spaceChange", listener: (change?: {screen: HSScreen | null, from: HSSpace | null, to: HSSpace}) => void): void;
 
 }
 
@@ -8980,6 +9120,13 @@ declare class HSScreen {
     setBrightness(brightness: number): boolean;
 
     /**
+     * Adds a desktop to the end of this screen's spaces, by opening Mission Control and
+     * clicking its add button. Needs Accessibility permission.
+     * @returns A Promise that resolves to the new desktop, or rejects with
+     */
+    addSpace(): Promise<HSSpace>;
+
+    /**
      * Returns a plain object describing this screen, for JSON serialisation
      *
      * `JSON.stringify()` calls this automatically, so you rarely need to call it yourself.
@@ -9052,6 +9199,124 @@ declare class HSScreen {
      * reading is currently unavailable.
      */
     readonly ambientLight: number | null;
+
+    /**
+     * The screen's spaces (its desktops and fullscreen apps), in the order Mission Control shows
+     * them. Empty if Spaces are unavailable (see `hs.screen.spacesAvailable()`).
+     *
+     * This relies on "Displays have separate Spaces" being turned on in System Settings →
+     * Desktop & Dock, which is macOS's default. If it's off, all screens share one set of
+     * spaces, so every screen reports the same ones.
+     */
+    readonly spaces: HSSpace[];
+
+    /**
+     * The space the screen is showing, or `null` if Spaces are unavailable
+     */
+    readonly currentSpace: HSSpace | null;
+
+}
+
+/**
+ * One space (a desktop, or a fullscreen app's space) on a screen.
+ *
+ * Get these from a screen (`screen.spaces`, `screen.currentSpace`), a window (`window.spaces`)
+ * or `hs.screen` (e.g. `hs.screen.focusedSpace()`); don't create them yourself. An `HSSpace`
+ * always reports the space's current state, so there's no need to fetch it again after
+ * something changes. If the space is removed, `exists` becomes `false`, its other properties
+ * become `null`, and its methods reject.
+ *
+ * To move a window to a space, use the window's `moveToSpace()`.
+ *
+ * Compare spaces by `id`, not with `===`: two lookups of the same space give two different objects.
+ */
+declare class HSSpace {
+    /**
+     * The IDs of the windows on this space, front to back. Only ordinary windows are
+     * included (not menus, panels, the menu bar, etc). Windows set to appear on every space are
+     * included for every space. Hammerspoon can't make `HSWindow` objects for windows on other
+     * spaces, which is why these are IDs.
+     * @returns An array of window IDs, empty if the space no longer exists
+     */
+    windowIDs(): number[];
+
+    /**
+     * Switches this space's screen to this space, by opening Mission Control and clicking it.
+     * Needs Accessibility permission.
+     * @returns A Promise that resolves once the screen is showing this space
+     */
+    goto(): Promise<void>;
+
+    /**
+     * Removes this desktop, by opening Mission Control and clicking its close button. Any
+     * windows on it move to another desktop on the same screen. Needs Accessibility permission.
+     *
+     * Only desktops can be removed - not fullscreen spaces - and macOS won't remove a screen's
+     * only desktop, or the desktop the screen is currently showing.
+     * @returns A Promise that resolves once the desktop has gone, or rejects
+     */
+    remove(): Promise<void>;
+
+    /**
+     * A summary of the space, for `JSON.stringify()` and the Console
+     * @returns An object with the space's `id`, `uuid`, `type`, `screen` (its UUID),
+     */
+    toJSON(): Record<string, any>;
+
+    /**
+     * The space's ID. macOS assigns these, and they last until the space is removed, so a
+     * removed and re-added space gets a new ID. They may change when you log out or restart:
+     * use `uuid` (with `hs.screen.spaceForUUID()`) to find a space again in a later session.
+     */
+    readonly id: number;
+
+    /**
+     * The space's UUID, which macOS keeps across logins (it's how it remembers which space
+     * is which). `null` if the space no longer exists, or if macOS hasn't given it one, which
+     * it doesn't for the first desktop of a new user account.
+     */
+    readonly uuid: string | null;
+
+    /**
+     * Whether the space still exists
+     */
+    readonly exists: boolean;
+
+    /**
+     * What kind of space this is: `"desktop"` for an ordinary desktop, `"fullscreen"` for a
+     * fullscreen app (or two apps in Split View), or `"unknown"` for a kind of space this
+     * version of Hammerspoon doesn't recognise. `null` if the space no longer exists.
+     */
+    readonly type: string | null;
+
+    /**
+     * The screen the space belongs to. Every space belongs to exactly one screen. `null` if
+     * the space no longer exists, or its screen has been disconnected.
+     *
+     * If "Displays have separate Spaces" is turned off, all screens share one set of spaces,
+     * which macOS attributes to the primary screen.
+     */
+    readonly screen: HSScreen | null;
+
+    /**
+     * The "Desktop N" number Mission Control shows for this desktop. Mission Control only
+     * numbers desktops, and numbers them across all displays in turn, so a second display's
+     * first desktop can be "Desktop 3". (When there's only one desktop, Mission Control calls
+     * it just "Desktop", but this is still 1.) `null` for a fullscreen space, or if the space
+     * no longer exists.
+     */
+    readonly desktopNumber: number | null;
+
+    /**
+     * Whether this is the space its screen is currently showing. Each screen shows one
+     * space at a time, so with several screens, several spaces are current.
+     */
+    readonly isCurrent: boolean;
+
+    /**
+     * Whether this is the focused space: the current space of the screen with keyboard focus
+     */
+    readonly isFocused: boolean;
 
 }
 
@@ -13274,6 +13539,25 @@ declare namespace hs.window {
     function snapshotForID(id: number, keepTransparency?: boolean): Promise<HSImage>;
 
     /**
+     * The spaces the window with the given ID is on. This is the same as an `HSWindow`'s
+     * `spaces`, for windows you only have the ID of, such as those from `HSSpace.windowIDs()`
+     * (Hammerspoon can't make `HSWindow` objects for windows on other spaces).
+     * @param id The window's ID
+     * @returns An array of HSSpace objects, empty if there's no such window
+     */
+    function spacesForID(id: number): HSSpace[];
+
+    /**
+     * Moves the window with the given ID to another space, without switching to it. This is the
+     * same as an `HSWindow`'s `moveToSpace()`, for windows you only have the ID of, such as
+     * those from `HSSpace.windowIDs()`.
+     * @param id The window's ID
+     * @param space The desktop to move the window to
+     * @returns A Promise that resolves once the window is on that space, or
+     */
+    function moveToSpaceForID(id: number, space: HSSpace): Promise<void>;
+
+    /**
      * Find windows by title
      * Parameter title: The window title to search for. All windows with titles that include this string, will be matched
      * @param title The window title to search for. All windows with titles that include this string, will be matched
@@ -13332,6 +13616,17 @@ declare class HSWindow {
      * @returns true if the window was moved and resized, otherwise false
      */
     moveAndResize(frame: HSRect): boolean;
+
+    /**
+     * Moves this window to another space, without switching to it. This works for any app's
+     * windows, and doesn't use Mission Control.
+     *
+     * Only windows on a desktop can be moved, and only to a desktop - not to or from a
+     * fullscreen space. Windows set to appear on every space can't be moved either.
+     * @param space The desktop to move the window to
+     * @returns A Promise that resolves once the window is on that space, or
+     */
+    moveToSpace(space: HSSpace): Promise<void>;
 
     /**
      * Focus this window
@@ -13481,6 +13776,13 @@ declare class HSWindow {
      * The screen that contains the largest portion of this window.
      */
     readonly screen: HSScreen | null;
+
+    /**
+     * The spaces this window is on. That's usually one, but windows set to appear on every
+     * space are on all of them. Empty if Spaces are unavailable (see
+     * `hs.screen.spacesAvailable()`).
+     */
+    readonly spaces: HSSpace[];
 
 }
 
