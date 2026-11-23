@@ -49,7 +49,7 @@ npm run docs:typescript
 npm run docs:typescript -- VERSION
 ```
 
-See the [Hammerspoon TypeScript guide](https://cmsj.github.io/Hammerspoon2/main/js/typescript-guide.html).
+See the [Hammerspoon TypeScript guide](https://www.hammerspoon.org/2/main/js/typescript-guide.html).
 
 ## Permissions
 

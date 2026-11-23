@@ -27,7 +27,7 @@ if (!versionPattern.test(docsVersion)) {
 	throw new Error(`Invalid Hammerspoon docs version: ${docsVersion}`);
 }
 
-const url = `https://cmsj.github.io/Hammerspoon2/${docsVersion}/hammerspoon.d.ts`;
+const url = `https://www.hammerspoon.org/2/${docsVersion}/hammerspoon.d.ts`;
 const response = await fetch(url);
 if (!response.ok) {
 	throw new Error(`Could not download ${url}: ${response.status} ${response.statusText}`);
