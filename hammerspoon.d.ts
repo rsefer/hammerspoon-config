@@ -1620,7 +1620,7 @@ declare namespace hs.ax {
 
     /**
      * Register a listener for AX events on a specific element
-     * @remarks When `notification` is an array, registration is all-or-nothing: if any one of them fails, none are left registered. Listeners are removed automatically when the watched element is destroyed, or when its application quits, so there is no need to call `off` in either case (doing so is harmless). A listener registered for `uIElementDestroyed` is still called for the element's destruction before it is removed.
+     * @remarks If a watcher can't be started, the `Error` says why, and when the Accessibility API reported an error its `code` property is that error's name: e.g. `"kAXErrorAPIDisabled"` (the application has turned the Accessibility API off, as Firefox in kiosk mode does, so retrying won't help), `"kAXErrorNotificationUnsupported"` (the element doesn't send that notification) or `"kAXErrorCannotComplete"` (the application didn't respond, e.g. because it is still starting up). When `notification` is an array, registration is all-or-nothing: if any one of them fails, none are left registered. Listeners are removed automatically when the watched element is destroyed, or when its application quits, so there is no need to call `off` in either case (doing so is harmless). A listener registered for `uIElementDestroyed` is still called for the element's destruction before it is removed.
      * @param element An HSAXElement to watch. Passing an application's element causes matching notifications to bubble up from anywhere in that application's hierarchy (e.g. AXWindowCreated for any window in the app, not just one); passing a specific descendant element scopes the notification to just that element
      * @param notification An event name, or an array of event names, to watch for with the same listener
      * @param listener A function called with the notification name and the accessibility element it applies to
@@ -1640,6 +1640,7 @@ declare namespace hs.ax {
 
     /**
      * Register a listener that fires at most once for AX events on a specific element
+     * @remarks A failure to start the watcher throws an `Error` with a `code`, as for `on`.
      * @param element An HSAXElement to watch - see `on` for the application-vs-descendant bubbling behavior
      * @param notification An event name, or an array of event names, to watch for with the same listener
      * @param listener Called once (per registered notification name), then automatically removed
@@ -10550,7 +10551,8 @@ declare class HSSound {
  */
 declare namespace hs.spoons {
     /**
-     * Load an installed Spoon by name. A Spoon must contain a well-formed `spoon.json` (with
+     * Load an installed Spoon by name, or a Spoon from any directory with the `path` option. A
+     * Spoon must contain a well-formed `spoon.json` (with
      * non-empty `name`, `author`, `version`, and `description` fields) and an `init.js`, or
      * loading fails with an exception. `init.js` is loaded through the same `require()` used for
      * the rest of your config, so it can itself `require()` further files from within the
@@ -10570,14 +10572,28 @@ declare namespace hs.spoons {
      * since the same cached object is returned each time - write it to be safe to call more
      * than once, or do one-time setup at `init.js`'s top level instead.
      *
-     * The exception's `code` is `ENOTINSTALLED` if there's no such Spoon, `EINVALIDARG` if the name
-     * can't be a Spoon's, or `EINVALIDSPOON` if the Spoon is malformed. An exception thrown by the
-     * Spoon's own code is passed on as it is.
-     * @param name The Spoon's name, matching its directory name under `Spoons/`
+     * If the object has a `bindings` object (its actions, keyed by name), it's given a generic
+     * `bindHotkeys(mapping)` before `init()` runs, which binds the hotkeys in `mapping` (e.g.
+     * `{ show: [["cmd", "alt"], "g"] }`) to those actions. This replaces any `bindHotkeys()` the
+     * Spoon exports itself. A Spoon without `bindings` keeps its own `bindHotkeys()`, if it has
+     * one. See the Spoons guide for the details.
+     *
+     * `path` is for developing a Spoon: it loads the Spoon straight from that directory (such as
+     * a `.spoon2` bundle in your own checkout of its repository), instead of from `Spoons/`, so
+     * reloading your config picks up your changes. Nothing is installed or copied, and a Spoon
+     * of the same name that's installed is ignored. A warning is logged each time, so a config
+     * that still points at a development copy doesn't go unnoticed.
+     *
+     * The exception's `code` is `ENOTINSTALLED` if there's no such Spoon, `ENOTFOUND` if `path`
+     * isn't a directory, `EINVALIDARG` if the name can't be a Spoon's or an option is malformed,
+     * or `EINVALIDSPOON` if the Spoon is malformed. An exception thrown by the Spoon's own code is
+     * passed on as it is.
+     * @param name The Spoon's name, matching its directory name under `Spoons/`. It's also the name it's stored under on `hs.spoons`.
+     * @param options `path` is a directory to load the Spoon from instead of `Spoons/`. A relative path is relative to your config directory, and `~` is your home directory.
      * @returns Whatever the Spoon's `init.js` assigned to `module.exports`
      * @throws {Error} Throws an Error on failure; wrap calls in try/catch to handle it.
      */
-    function load(name: string): Object;
+    function load(name: string, options?: {path?: string}): Object;
 
     /**
      * Download a Spoon and install it into the `Spoons` directory. It isn't loaded: call
@@ -10646,6 +10662,11 @@ declare namespace hs.spoons {
      * `fn`, or after the returned Promise resolves. An installed Spoon is never updated by `use()`:
      * call `hs.spoons.update()` for that.
      *
+     * `path` loads the Spoon from a directory of your own instead, as `hs.spoons.load()` does, for
+     * developing a Spoon: nothing is installed, and an installed copy is ignored. It takes precedence
+     * over `source`, `ref` and `sha256`, which are ignored while it's given, so a config can keep its
+     * `source` for everyone else and add `path` while you work on the Spoon.
+     *
      * Configuration is applied after the Spoon is loaded (and its `init()` has run), in this order:
      * each property of `config` is set on the Spoon's object, exactly as if you'd assigned it
      * yourself, `hotkeys` is passed to its `bindHotkeys()` method, `fn` is called with the Spoon,
@@ -10655,10 +10676,10 @@ declare namespace hs.spoons {
      * `ENOTINSTALLED` if the Spoon isn't installed and no `source` was given, or the error thrown by
      * loading or configuring the Spoon.
      * @param name The name of the Spoon
-     * @param options `source`, `ref` and `sha256` say where to install the Spoon from, as for `hs.spoons.install()`. `config` holds properties to set on the Spoon's object; which ones it reads is up to the Spoon. `hotkeys` is passed to the Spoon's `bindHotkeys()`, or `"default"` passes its `defaultHotkeys`. `fn` is called with the Spoon after it's configured. `start: true` calls its `start()`. `disable: true` does nothing at all, which is easier than commenting the call out.
+     * @param options `source`, `ref` and `sha256` say where to install the Spoon from, as for `hs.spoons.install()`. `path` loads it from a directory instead (relative to your config directory), as for `hs.spoons.load()`, and takes precedence over `source`. `config` holds properties to set on the Spoon's object; which ones it reads is up to the Spoon. `hotkeys` is passed to the Spoon's `bindHotkeys()`, or `"default"` passes its `defaultHotkeys`. `fn` is called with the Spoon after it's configured. `start: true` calls its `start()`. `disable: true` does nothing at all, which is easier than commenting the call out.
      * @returns Resolves with the Spoon once it's loaded and configured, or null if `disable` is true
      */
-    function use(name: string, options: {source?: string, ref?: string, sha256?: string, config?: Record<string, any>, hotkeys?: Record<string, any> | "default", fn?: (spoon: Object) => void, start?: boolean, disable?: boolean}): Promise<Object | null>;
+    function use(name: string, options: {source?: string, ref?: string, sha256?: string, path?: string, config?: Record<string, any>, hotkeys?: Record<string, any> | "default", fn?: (spoon: Object) => void, start?: boolean, disable?: boolean}): Promise<Object | null>;
 
 }
 
