@@ -247,17 +247,41 @@ declare class HSImage {
 
     /**
      * Create a cropped copy of the image
-     * @param rect HSRect defining the crop area (x, y, w, h)
+     *
+     * The crop area is measured from the top left corner of the image, like the frames of screens and windows,
+     * so a screen snapshot can be cropped to a window's frame (after subtracting the screen's origin).
+     * @param rect HSRect defining the crop area (x, y, w, h), with `y` measured down from the top of the image
      * @returns A new cropped HSImage, or null if the rect falls outside the image bounds
      */
     croppedCopy(rect: HSRect): HSImage | null;
 
     /**
-     * Save the image to a file
+     * Save the image to a file. The file is written atomically, so anything reading it sees
+     * either the previous contents or the complete new image, never a partial write.
      * @param path Destination file path (extension determines format: png, jpg, tiff, bmp, gif)
      * @returns true if saved successfully, false otherwise
      */
     saveToFile(path: string): boolean;
+
+    /**
+     * Encode the image and return it as a base64 `data:` URL, without writing anything to disk.
+     *
+     * This is useful for handing an image to anything that accepts data URLs, such as web views or
+     * JSON messages sent to other programs.
+     * @param type The image format, case-insensitive: `"png"` (the default), `"jpeg"`/`"jpg"`, `"tiff"`/`"tif"`, `"bmp"` or `"gif"`
+     * @returns A string such as `"data:image/png;base64,iVBOR..."`, or null if the format is unknown or the image couldn't be encoded
+     */
+    toDataURL(type?: string | null): string | null;
+
+    /**
+     * Encode the image and return its bytes as a `Uint8Array`, without writing anything to disk.
+     *
+     * The bytes are the same as `saveToFile()` would write for that format, so they can be sent over
+     * a socket, used as an HTTP body, stored in a database, and so on.
+     * @param type The image format, case-insensitive: `"png"` (the default), `"jpeg"`/`"jpg"`, `"tiff"`/`"tif"`, `"bmp"` or `"gif"`
+     * @returns The encoded image bytes, or null if the format is unknown or the image couldn't be encoded
+     */
+    toUint8Array(type?: string | null): Uint8Array | null;
 
     /**
      * Replace this image's content.
@@ -783,30 +807,39 @@ declare namespace hs {
     function clearConsole(): void;
 
     /**
+     * Check for a newer version of Hammerspoon 2, the same as choosing "Check for Updates…" from its
+     * menu. If there is one, a window offers to install it. This is useful when Hammerspoon 2 is
+     * hidden from both the Dock and the menu bar, so that menu can't be reached.
+     * @returns true if the check started, false if it couldn't start, e.g. because a check is already in progress
+     */
+    function checkForUpdates(): boolean;
+
+    /**
      * Get the messages currently in the Hammerspoon Console, oldest first. This is the same history
      * the Console window shows, so it's limited by the "Console history length" setting (which
      * applies to each level separately), and `hs.clearConsole()` empties it.
-     *
-     * Each message is an object with:
-     *  - `sequence`: a number that's higher for each newer message. Pass the last one you've seen
-     *    as `since` to get only the messages logged after it
-     *  - `date`: a `Date` for when the message was logged
-     *  - `level`: `"garbage"`, `"debug"`, `"info"`, `"warning"`, `"error"` or `"javascript"`
-     *    (for `console.log()` and friends)
-     *  - `message`: the message's text
-     *
-     * Options (all optional):
-     *  - `minimumLevel`: only get messages at this level or above, e.g. `"warning"` for warnings
-     *    and errors (and `"javascript"` messages, which count as the highest level). Defaults to
-     *    every level
-     *  - `search`: only get messages that contain this text, ignoring case
-     *  - `since`: only get messages whose `sequence` is higher than this
      * @remarks Messages reach the Console asynchronously, so one logged moments ago, including
      * @param options Which messages to get
      * @returns The matching messages, oldest first
      * @throws {Error} Throws an Error on failure; wrap calls in try/catch to handle it.
      */
-    function consoleHistory(options?: {minimumLevel?: "garbage" | "debug" | "info" | "warning" | "error" | "javascript", search?: string, since?: number}): {sequence: number, date: Date, level: "garbage" | "debug" | "info" | "warning" | "error" | "javascript", message: string}[];
+    function consoleHistory(options?: {
+        /** Only get messages at this level or above, e.g. `"warning"` for warnings and errors (and `"javascript"` messages, which count as the highest level). Defaults to every level */
+        minimumLevel?: "garbage" | "debug" | "info" | "warning" | "error" | "javascript";
+        /** Only get messages that contain this text, ignoring case */
+        search?: string;
+        /** Only get messages whose `sequence` is higher than this */
+        since?: number;
+    }): {
+        /** A number that's higher for each newer message. Pass the last one you've seen as `since` to get only the messages logged after it */
+        sequence: number;
+        /** When the message was logged */
+        date: Date;
+        /** The message's level, where `"javascript"` is for `console.log()` and friends */
+        level: "garbage" | "debug" | "info" | "warning" | "error" | "javascript";
+        /** The message's text */
+        message: string;
+    }[];
 
     /**
      * Called when Hammerspoon 2 is launched again while it's already
@@ -1911,10 +1944,17 @@ declare namespace hs.bluetooth {
      * Scans for BLE peripherals nearby. Only one scan can run at a time.
      *
      * Each peripheral found is also delivered to `'discovered'` listeners (see `on()`) as soon as it's seen.
-     * @param options An object with any of:
+     * @param options How to scan
      * @returns A Promise resolving to the peripherals found when the scan ends, or when `stopScan()` is called. Rejects if a scan is already running, the options are invalid, or Bluetooth is unavailable
      */
-    function scan(options?: Record<string, any> | null): Promise<HSBluetoothPeripheral[]>;
+    function scan(options?: {
+        /** How long to scan for, counted from when Bluetooth is ready (e.g. after the permission prompt is answered). Defaults to `10` */
+        seconds?: number;
+        /** Only report peripherals advertising one of these service UUIDs */
+        services?: string[];
+        /** Deliver every advertisement to `'discovered'` listeners, not just the first from each peripheral, e.g. to follow signal strength. Defaults to `false` */
+        allowDuplicates?: boolean;
+    }): Promise<HSBluetoothPeripheral[]>;
 
     /**
      * Ends a scan started by `scan()` early. Its Promise resolves with the peripherals found so far.
@@ -2809,20 +2849,16 @@ declare class HSCamera {
  * builder for app-like interfaces -- reach for `hs.canvas` when you need absolute
  * positioning, clipped/composited shapes, or direct window-level/Spaces control.
  *
- * ## Coordinate systems -- read this before positioning elements
+ * ## Coordinates
  *
- * A canvas's **window position** (`create({x, y, w, h})`, and any later `x`/`y` you
- * compare it against, e.g. from `hs.screen`) uses unflipped AppKit screen coordinates:
- * `y = 0` is the *bottom* of the screen, and `y` increases upward. This matches
- * `hs.ui.window`.
+ * A canvas's **window position** (`create({x, y, w, h})`, `frame()`, `setFrame()`,
+ * `topLeft()`) uses the same screen coordinates as `hs.screen`, `hs.window` and
+ * `hs.ui.window`: `y = 0` is the *top* of the primary screen, and `y` increases downward.
+ * You can pass a window's or screen's `frame` straight to `create()` or `setFrame()`.
  *
- * But **element content** positioned *inside* a canvas -- every `frame`, `center`, and
- * `coordinates` value you pass to `appendElements()` and friends -- is drawn top-down:
- * `y = 0` is the *top* of the canvas, and `y` increases downward. These two coordinate
- * senses are independent of each other and easy to conflate, especially when a script
- * computes an element's position from the same screen geometry it used for the
- * window's own placement. If a shape appears vertically mirrored from where you
- * expect, this mismatch is the first thing to check.
+ * **Element content** positioned *inside* a canvas -- every `frame`, `center`, and
+ * `coordinates` value you pass to `appendElements()` and friends -- is relative to the
+ * canvas: `{x: 0, y: 0}` is the canvas's top-left corner, and `y` increases downward.
  *
  * ## Example: a rounded screen corner overlay
  * ```javascript
@@ -2847,10 +2883,49 @@ declare namespace hs.canvas {
      * JavaScriptCore-exported method name (it collides with the JS `new` operator
      * keyword at the bridging layer), and this codebase's conventions additionally
      * forbid method names starting with `new`/`alloc`/`copy` (an ARC/ObjC hazard).
-     * @param rect A `{x, y, w, h}` dictionary describing the canvas window's frame
+     * @param rect The canvas window's frame: an HSRect (e.g. a window's or screen's `frame`) or a `{x, y, w, h}` dictionary, with `y = 0` at the top of the primary screen
      * @returns A new HSCanvas, not yet shown
      */
-    function create(rect: object): HSCanvas;
+    function create(rect: HSRect | object): HSCanvas;
+
+    /**
+     * Animate changes to one or more canvases
+     *
+     * Calls `changes` straight away, and animates every change it makes to a canvas from
+     * its current value to the new one, over `options.duration` seconds. The changes can be
+     * to any number of elements, on any number of canvases, and all animate together.
+     *
+     * Inside `changes`, these animate:
+     * - element attributes set with `setElementAttribute()`, `assignElement()` (each attribute
+     *   that differs), `rotateElement()`, `rotateElementAroundPoint()` and
+     *   `setElementTransformation()`: `frame`, `center`, `radius`, `coordinates` (with the same
+     *   number of points), `rotation`, `rotationPoint`, `transformation`, `strokeWidth`,
+     *   `startAngle`, `endAngle`, `roundedRectRadii`, `textSize`, `imageAlpha`, `canvasAlpha`,
+     *   `fillColor`, `strokeColor`, `textColor`, `fillGradientColors` (with the same number of
+     *   colors), `fillGradientAngle` and `fillGradientCenter`
+     * - `setTransformation()` and `clearTransformation()`
+     * - the window, with `setFrame()`, `setTopLeft()`, `setSize()` and `setAlpha()`, while the
+     *   canvas is showing
+     *
+     * Everything else (e.g. `text`, `type`, `action`, or adding and removing elements) changes
+     * immediately, as it does outside `animate()`. A number and a percentage animate between
+     * each other (e.g. a `frame` width of `"100%"` to `50`).
+     *
+     * Getters return the new values as soon as `changes` returns, not the values being drawn
+     * part way through the animation. Mouse tracking follows what's drawn.
+     *
+     * Changing an attribute that's already animating (inside or outside another `animate()`)
+     * replaces that animation, starting from where it had got to on screen. Calls can be
+     * nested: changes inside a nested call use its options.
+     *
+     * If `changes` throws, the error propagates to the caller, and the changes made before
+     * the error still animate.
+     * @param options `{duration, curve}`. `duration` is in seconds (default 0.25; 0 makes the changes without animating them). `curve` is `"linear"`, `"easeIn"`, `"easeOut"`, `"easeInOut"` (the default), or a cubic bezier `[x1, y1, x2, y2]` like CSS's `cubic-bezier()`, with `x1` and `x2` between 0 and 1
+     * @param changes A function that changes canvases
+     * @returns A Promise that resolves once the animation has finished: `true` if every change ran to completion, or `false` if any was interrupted (by another change to the same attribute, its element or attribute being removed, or its canvas being destroyed)
+     * @throws {Error} Throws an Error on failure; wrap calls in try/catch to handle it.
+     */
+    function animate(options: object, changes: () => void): Promise<boolean>;
 
     /**
      * Named window levels, exposed as raw numeric values (not opaque strings) so
@@ -2968,32 +3043,31 @@ declare class HSCanvas {
 
     /**
      * The canvas window's current position and size
-     * @returns A `{x, y, w, h}` dictionary, in the same unflipped AppKit screen coordinates as `create()`
+     * @returns A `{x, y, w, h}` dictionary, in the same screen coordinates as `create()` and `hs.screen` (`y = 0` at the top of the primary screen)
      */
     frame(): object;
 
     /**
      * Move and/or resize the canvas window
-     * @param rect A `{x, y, w, h}` dictionary. Any keys left out keep their current value
+     * @param rect An HSRect (e.g. a window's or screen's `frame`) or a `{x, y, w, h}` dictionary, in the same screen coordinates as `hs.screen` and `hs.window`. Any keys left out of a dictionary keep their current value
      * @returns Self for chaining
      */
-    setFrame(rect: object): HSCanvas;
+    setFrame(rect: HSRect | object): HSCanvas;
 
     /**
      * The canvas window's current top-left corner
      *
-     * "Top-left" here means the same unflipped AppKit sense `create()`/`frame()` use:
-     * the point at the window's highest `y` (its screen-visual top), not `y = 0`.
+     * This is the same point as `frame()`'s `x`/`y`.
      * @returns An `{x, y}` dictionary
      */
     topLeft(): object;
 
     /**
      * Move the canvas window without changing its size
-     * @param point An `{x, y}` dictionary giving the new top-left corner. Any keys left out keep their current value
+     * @param point An HSPoint or an `{x, y}` dictionary giving the new top-left corner. Any keys left out of a dictionary keep their current value
      * @returns Self for chaining
      */
-    setTopLeft(point: object): HSCanvas;
+    setTopLeft(point: HSPoint | object): HSCanvas;
 
     /**
      * The canvas window's current size
@@ -3077,10 +3151,8 @@ declare class HSCanvas {
     /**
      * Append one or more elements to the end of the canvas
      *
-     * Element `frame`/`center`/`coordinates` values are y-down (`y = 0` at the top of
-     * the canvas) -- a different sense from the canvas *window's* own `x`/`y` position,
-     * which is unflipped AppKit screen coordinates. See `hs.canvas`'s module-level docs
-     * for the full explanation.
+     * Element `frame`/`center`/`coordinates` values are relative to the canvas itself:
+     * `{x: 0, y: 0}` is the canvas's top-left corner, and `y` increases downward.
      * @param elements Array of element dictionaries (each needs at least a `type`)
      * @returns Self for chaining
      * @throws {Error} Throws an Error on failure; wrap calls in try/catch to handle it.
@@ -3225,8 +3297,8 @@ declare class HSCanvas {
      * @param up Track mouse-up events
      * @param enterExit Track mouse enter/exit events
      * @param move Track mouse-move events
-     * @param rightDown Track right mouse-down events (defaults to `false`). Every call sets
-     * @param rightUp Track right mouse-up events (defaults to `false`). Every call sets all
+     * @param rightDown Track right mouse-down events (defaults to `false`). Every call sets all six flags, so omitting this turns right mouse-down tracking off
+     * @param rightUp Track right mouse-up events (defaults to `false`). Every call sets all six flags, so omitting this turns right mouse-up tracking off
      * @returns Self for chaining
      */
     canvasMouseEvents(down: boolean, up: boolean, enterExit: boolean, move: boolean, rightDown?: boolean, rightUp?: boolean): HSCanvas;
@@ -3509,7 +3581,10 @@ declare class HSChooser {
     selectedRow: number;
 
     /**
-     * Width of the chooser as a fraction of the screen width (default: `0.5` = 50 %).
+     * Width of the chooser as a fraction of the main screen's width (default: `0.5` = 50 %).
+     *
+     * Changing it after the chooser has been shown resizes it about its centre. Setting `frame`
+     * also updates it. Values that aren't finite, or aren't positive, are ignored.
      */
     width: number;
 
@@ -3517,6 +3592,20 @@ declare class HSChooser {
      * Maximum number of rows visible at once without scrolling (default: `10`).
      */
     visibleRows: number;
+
+    /**
+     * The chooser panel's frame on screen, in the same coordinates as `hs.window` and `hs.screen`
+     * (y = 0 at the top of the primary screen, increasing downwards).
+     *
+     * Before the chooser is first shown, this is where it will appear: centred horizontally on the
+     * main screen, a quarter of the way down it. It then stays wherever it was last placed.
+     *
+     * Setting `frame` moves the chooser so its top left corner is at `x`, `y`, and makes it `w`
+     * points wide, updating `width` to match. `h` is ignored, since the chooser's height always
+     * follows its rows (see `visibleRows`). Setting a frame whose values aren't finite, or whose
+     * width isn't positive, does nothing.
+     */
+    frame: HSRect | null;
 
     /**
      * Background color of the chooser panel. When `nil` (the default), the panel uses
@@ -3602,6 +3691,14 @@ declare class HSChooser {
     readonly isVisible: boolean;
 
     /**
+     * The window ID of the chooser panel while it's on screen, or `null` while it's hidden.
+     *
+     * The ID is the same one `hs.window` uses, so it can be passed to any function that takes a
+     * window ID, such as `hs.window.snapshotForID()`.
+     */
+    readonly windowID: number | null;
+
+    /**
      * Called when the user confirms a selection, or null to remove the handler.
      *
      * The argument is the chosen row object (the original dict you passed to `setChoices`,
@@ -3655,6 +3752,15 @@ declare class HSChooser {
      * separator. Any other fields on an entry (e.g. an `id`) are passed back to
      * `onContextMenuSelect` unchanged, so one handler can tell the entries apart.
      *
+     * A menu item can show a keyboard shortcut with a `shortcut` field: a string of modifier symbols
+     * (`⌘` `⇧` `⌥` `⌃`) followed by one key, as the menu shows it (`"⇧⌘C"`, or just `"O"` for no
+     * modifiers), or an object with the modifiers and key spelled out
+     * (`{ mods: ["cmd", "shift"], key: "c" }`). Modifier and key names are the same as for
+     * `hs.hotkey.bind()`.
+     *
+     * **A menu shortcut is not a system-wide hotkey**, nor a shortcut for the chooser: pressing it
+     * chooses the item only while the context menu is open, and does nothing while it's closed.
+     *
      * Rows whose choice has `contextMenu: false` show no menu, e.g. for a "Clear history" row.
      */
     contextMenu: Array<Record<string, any>>;
@@ -3667,6 +3773,55 @@ declare class HSChooser {
      * The chooser stays open.
      */
     onContextMenuSelect: ((choice: Record<string, any>, menuItem: Record<string, any>) => void) | null;
+
+}
+
+/**
+ * Module for receiving and posting macOS distributed notifications.
+ *
+ * Distributed notifications are broadcast between processes through
+ * `NSDistributedNotificationCenter`. Many applications announce their changes this way: for
+ * example, Music posts `com.apple.Music.playerInfo` whenever its player changes state, with
+ * details such as `Player State`, `Name` and `Artist` in the notification's `userInfo`.
+ *
+ * Notifications are delivered as soon as they're posted, even while Hammerspoon 2 is in the
+ * background.
+ */
+declare namespace hs.distributednotifications {
+    /**
+     * Post a distributed notification, for other applications to receive.
+     *
+     * The notification is delivered immediately, even to applications that are in the
+     * background.
+     * @param name The name of the notification, e.g. `"com.example.myapp.somethingHappened"`
+     * @param object An optional string identifying the sender, which observers receive as the notification's `object`
+     * @param userInfo An optional object of extra information. Its values must be property list types: strings, numbers, booleans, Dates, arrays or objects of those types
+     * @returns true if the notification was posted, false if the name was empty or `userInfo` contained a value that can't be sent
+     */
+    function post(name: string, object?: string | null, userInfo?: Record<string, any> | null): boolean;
+
+    /**
+     * Listen for a distributed notification.
+     * @param name The name of the notification to listen for, e.g. `"com.apple.Music.playerInfo"`
+     * @param listener Called with the notification's sender string (or null) and its userInfo object (empty if it has none) each time the notification is posted
+     * @throws {Error} Throws an Error on failure; wrap calls in try/catch to handle it.
+     */
+    function on(name: string, listener: (object: string | null, userInfo: Record<string, any>) => void): void;
+
+    /**
+     * Stop listening for a distributed notification.
+     * @param name The notification name originally passed to `on`
+     * @param listener The function originally passed to `on`
+     */
+    function off(name: string, listener: (object: string | null, userInfo: Record<string, any>) => void): void;
+
+    /**
+     * Listen for the next posting of a distributed notification only.
+     * @param name The name of the notification to listen for
+     * @param listener Called once, then automatically removed
+     * @throws {Error} Throws an Error on failure; wrap calls in try/catch to handle it.
+     */
+    function once(name: string, listener: (object: string | null, userInfo: Record<string, any>) => void): void;
 
 }
 
@@ -3703,6 +3858,9 @@ declare namespace hs.dockicon {
      * - `color` (HSColor or hex string): The colour of the item's title text.
      * - `icon` (HSImage): Icon shown to the left of the title.
      * - `menu` (array): Nested array of menu item objects to create a submenu.
+     * - `shortcut` (string or object): Accepted so that the same items can be shared with `HSMenuBarItem.setMenu()`,
+     *   but **the Dock ignores it**: it draws the menu itself, shows no shortcuts, and pressing one does nothing.
+     *   Menu shortcuts are never system-wide hotkeys anyway; use `hs.hotkey.bind()` for those.
      *
      * The menu is removed when the config is reloaded.
      * @param menuOrFn Array of menu item objects, a function returning such an array, or null to remove the extra items
@@ -3829,9 +3987,9 @@ declare namespace hs.eventtap {
      * held when it's created. It is a single key event: to send a whole keystroke with modifiers to an
      * application, including the modifier key presses some applications need to see, use
      * `hs.eventtap.keyStroke(mods, key, app)`.
-     * @param key A key name or character (e.g. "a", "space", "return", "f1"), resolved
+     * @param key A key name or character (e.g. "a", "space", "return", "f1"), resolved through the current keyboard layout (see `hs.keycodes.map`), or a numeric virtual key code
      * @param isDown true for key down, false for key up
-     * @param mods An array of modifier names (e.g. ["cmd", "shift"]), as accepted by `hs.eventtap.keyStroke()`.
+     * @param mods An array of modifier names (e.g. ["cmd", "shift"]), as accepted by `hs.eventtap.keyStroke()`. Omit to keep the modifiers that are currently held.
      * @returns An HSEventTapEvent, or null if the key name is unknown
      */
     function makeKeyEvent(key: string | number, isDown: boolean, mods?: string[] | null): HSEventTapEvent | null;
@@ -3843,7 +4001,7 @@ declare namespace hs.eventtap {
      * held when it's created.
      * @param keyCode A numeric virtual key code
      * @param isDown true for key down, false for key up
-     * @param mods An array of modifier names (e.g. ["cmd", "shift"]), as accepted by `hs.eventtap.keyStroke()`.
+     * @param mods An array of modifier names (e.g. ["cmd", "shift"]), as accepted by `hs.eventtap.keyStroke()`. Omit to keep the modifiers that are currently held.
      * @returns An HSEventTapEvent
      */
     function makeKeyEventWithCode(keyCode: number, isDown: boolean, mods?: string[] | null): HSEventTapEvent | null;
@@ -3899,8 +4057,8 @@ declare namespace hs.eventtap {
      * released around the key, as a real keyboard does, so applications that track modifier
      * key presses themselves see them held.
      * @param mods An array of modifier names (e.g. ["cmd", "shift"])
-     * @param key A key name or character (e.g. "a", "space", "return"), resolved
-     * @param app The application to send the keystroke to. Omit, or pass null, to
+     * @param key A key name or character (e.g. "a", "space", "return"), resolved through the current keyboard layout (see `hs.keycodes.map`), or a numeric virtual key code, which always presses the same physical key
+     * @param app The application to send the keystroke to. Omit, or pass null, to send it to the frontmost application.
      */
     function keyStroke(mods: string[], key: string | number, app?: HSApplication | null): void;
 
@@ -4052,10 +4210,10 @@ declare namespace hs.eventtap {
      *
      * Requires Accessibility permission.
      * @remarks The hotkey stays bound until you disable it, even if you don't keep a reference to it.
-     * @param mods An array of modifier key strings. Supports generic names (`cmd`, `shift`, `alt`,
-     * @param key A key name or character (e.g., "a", "space", "f1"), resolved through the
-     * @param onPressed Called when the key combination is pressed, and again for
-     * @param onReleased Called when the key is released, or as soon as a key
+     * @param mods An array of modifier key strings. Supports generic names (`cmd`, `shift`, `alt`, `ctrl`, `fn`) and side-specific names (`leftCmd`, `rightCmd`, `leftAlt`, `rightAlt`, `leftCtrl`, `rightCtrl`, `leftShift`, `rightShift`). macOS reports `fn` as held on every press of the arrow keys, F-keys, help, home, end, page up/down, forward delete and keypad clear, so on those keys a hotkey with `fn` also fires without it (one without `fn` still works).
+     * @param key A key name or character (e.g., "a", "space", "f1"), resolved through the current keyboard layout (see `hs.eventtap.followsKeyboardLayout`), or a numeric virtual key code, which always means the same physical key
+     * @param onPressed Called when the key combination is pressed, and again for each key repeat while the whole combination stays held, or null
+     * @param onReleased Called when the key is released, or as soon as a key repeat shows the combination is no longer held (e.g. a modifier was let go first), or null. After that, the key's remaining repeats and its release pass through as normal.
      * @returns An `HSEventTapHotkey` object, or null if binding failed
      */
     function bindHotkey(mods: string[], key: string | number, onPressed: (() => void) | null, onReleased: (() => void) | null): HSEventTapHotkey | null;
@@ -5363,8 +5521,8 @@ declare namespace hs.hotkey {
     /**
      * Bind a hotkey
      * @remarks The hotkey stays bound until you disable it, even if you don't keep a reference to it.
-     * @param mods An array of modifier key strings (e.g., `["cmd", "shift"]`). Supported names:
-     * @param key The key: a name or character (e.g. "a", "space", "return", "f1"), resolved
+     * @param mods An array of modifier key strings (e.g., `["cmd", "shift"]`). Supported names: `cmd` / `command` / `⌘`, `shift` / `⇧`, `alt` / `option` / `⌥`, `ctrl` / `control` / `⌃`.
+     * @param key The key: a name or character (e.g. "a", "space", "return", "f1"), resolved through the current keyboard layout (see `hs.keycodes.map`), or a numeric virtual key code, which always means the same physical key
      * @param onPressed A JavaScript function to call when the hotkey is pressed, or null for no callback
      * @param onReleased A JavaScript function to call when the hotkey is released, or null/omitted for no callback
      * @param onRepeat A JavaScript function to call repeatedly while the hotkey is held down, or null/omitted for no repeat
@@ -5386,8 +5544,8 @@ declare namespace hs.hotkey {
 
     /**
      * Create a hotkey without enabling it
-     * @param mods An array of modifier key strings (e.g., `["cmd", "shift"]`). Supported names:
-     * @param key The key: a name or character (e.g. "a", "space", "return", "f1"), resolved
+     * @param mods An array of modifier key strings (e.g., `["cmd", "shift"]`). Supported names: `cmd` / `command` / `⌘`, `shift` / `⇧`, `alt` / `option` / `⌥`, `ctrl` / `control` / `⌃`.
+     * @param key The key: a name or character (e.g. "a", "space", "return", "f1"), resolved through the current keyboard layout (see `hs.keycodes.map`), or a numeric virtual key code, which always means the same physical key
      * @param onPressed A JavaScript function to call when the hotkey is pressed, or null for no callback
      * @param onReleased A JavaScript function to call when the hotkey is released, or null/omitted for no callback
      * @param onRepeat A JavaScript function to call repeatedly while the hotkey is held down, or null/omitted for no repeat
@@ -5436,10 +5594,23 @@ declare namespace hs.hotkey {
      * accepts a `message` and a `repeat` callback. `message` is available on any hotkey (not
      * just ones created via bindSpec()) by setting `.message` directly on the returned object;
      * see hs.hotkey's message property for exactly when it is shown.
-     * @param spec An object with the following fields:
+     * @param spec The hotkey to bind
      * @returns A hotkey object, or null if binding failed
      */
-    function bindSpec(spec: any): any;
+    function bindSpec(spec: {
+        /** Modifier keys (e.g. ["cmd", "shift"]) */
+        mods: string[];
+        /** Key name or character (e.g. "h"), or a numeric key code */
+        key: string | number;
+        /** A description shown as a toast when the hotkey fires */
+        message?: string;
+        /** Called when the hotkey is pressed */
+        pressed?: (() => void) | null;
+        /** Called when the hotkey is released */
+        released?: (() => void) | null;
+        /** Called repeatedly while the hotkey is held down */
+        repeat?: (() => void) | null;
+    }): any;
 
     /**
      * Create a new modal hotkey group, optionally entered via a trigger key combination
@@ -6334,21 +6505,21 @@ declare namespace hs.keycodes {
 
     /**
      * Switches the active keyboard layout to the one with the given localized name.
-     * @param layoutName The localized name of the layout to activate (e.g. `"U.S."`).
+     * @param layoutName The localized name of the layout to activate (e.g. `"U.S."`). Use `layouts()` to enumerate valid names.
      * @returns `true` if the layout was found and selected, `false` otherwise.
      */
     function setLayout(layoutName: string): boolean;
 
     /**
      * Switches the active input method to the one with the given localized name.
-     * @param methodName The localized name of the input method to activate.
+     * @param methodName The localized name of the input method to activate. Use `methods()` to enumerate valid names.
      * @returns `true` if the method was found and selected, `false` otherwise.
      */
     function setMethod(methodName: string): boolean;
 
     /**
      * Switches the active input source to the one with the given reverse-DNS identifier.
-     * @param sourceID The input source ID to activate (e.g. `"com.apple.keylayout.British"`).
+     * @param sourceID The input source ID to activate (e.g. `"com.apple.keylayout.British"`). Use `currentSourceID()` to see the current value.
      * @returns `true` if the source was found and selected, `false` otherwise.
      */
     function setSourceID(sourceID: string): boolean;
@@ -6455,16 +6626,16 @@ declare namespace hs.locale {
 
     /**
      * Returns detailed information about the current or a specified locale.
-     * @param identifier A locale identifier from `availableLocales()`. If omitted, the
-     * @returns A dictionary describing the locale, including (where available):
+     * @param identifier A locale identifier from `availableLocales()`. If omitted, the user's currently selected locale is used.
+     * @returns A dictionary describing the locale, including (where available): `identifier`, `languageCode`, `countryCode`, `scriptCode`, `variantCode`, `currencyCode`, `currencySymbol`, `decimalSeparator`, `groupingSeparator`, `collationIdentifier`, `measurementSystem` (`"metric"`, `"us"`, or `"uk"`), `usesMetricSystem`, `temperatureUnit`, `timeFormatIs24Hour`, `quotationBeginDelimiter`, `quotationEndDelimiter`, `alternateQuotationBeginDelimiter`, `alternateQuotationEndDelimiter`, and `calendar` — a nested object describing the locale's calendar (`identifier`, `firstWeekday`, `minimumDaysInFirstWeek`, `amSymbol`, `pmSymbol`, and arrays of era/month/quarter/weekday symbols in their standard, short, standalone, and very-short forms).
      */
     function details(identifier?: string | null): Record<string, any>;
 
     /**
      * Returns the localized display name for a locale identifier.
-     * @param localeCode The locale identifier to look up (e.g. `"de_CH"`). Must be one
-     * @param baseLocaleCode The locale to display the name in. If omitted, the user's
-     * @returns A dictionary with `name` (e.g. `"German"`) and `nameWithDialect`
+     * @param localeCode The locale identifier to look up (e.g. `"de_CH"`). Must be one of the strings returned by `availableLocales()`.
+     * @param baseLocaleCode The locale to display the name in. If omitted, the user's currently selected locale is used. Must be one of the strings returned by `availableLocales()`.
+     * @returns A dictionary with `name` (e.g. `"German"`) and `nameWithDialect` (e.g. `"German (Switzerland)"`), or `null` if either locale code is invalid.
      */
     function localizedName(localeCode: string, baseLocaleCode?: string | null): Record<string, string> | null;
 
@@ -6758,6 +6929,16 @@ declare class HSMenuBarItem {
      * - `color` (HSColor or hex string): The colour of the item's title text.
      * - `icon` (HSImage): Icon shown to the left of the title.
      * - `menu` (array): Nested array of menu item objects to create a submenu.
+     * - `shortcut` (string or object): A keyboard shortcut to show at the right-hand side of the item. Either a
+     *   string of modifier symbols (`⌘` `⇧` `⌥` `⌃`) followed by one key, as the menu shows it (`"⌘T"`, `"⇧⌘N"`,
+     *   or just `"F"` for no modifiers), or an object with the modifiers and key spelled out
+     *   (`{ mods: ["cmd", "shift"], key: "n" }`; leave out `mods` for no modifiers). The key can be a character,
+     *   a key name such as `"return"`, `"delete"`, `"left"` or `"f5"`, or the symbol a menu draws for it such as
+     *   `↩`, `⌫`, `⎋` or `←` (`"⌘⌫"`). Modifier and key names are the same as for `hs.hotkey.bind()`.
+     *
+     * **A menu shortcut is not a system-wide hotkey.** Pressing it chooses the item only while the menu is
+     * open; while the menu is closed it does nothing. To run something from anywhere with a key combination,
+     * also bind it with `hs.hotkey.bind()`.
      * @param menuOrFn Array of menu item objects, a function returning such an array, or null to remove the menu
      */
     setMenu(menuOrFn: Array<Record<string, any>> | ((modifiers: string[]) => Array<Record<string, any>>) | null): void;
@@ -6906,7 +7087,7 @@ declare class HSMIDIDevice {
      * - `pitchWheelChange`: `pitchChange` (0-16383, center `8192`), `channel` (0-15)
      * @param commandType The command type string
      * @param metadata A table of command-specific fields
-     * @returns `true` if the command was sent, `false` if the device has no
+     * @returns `true` if the command was sent, `false` if the device has no destination (e.g. a source with no destination of the same name) or `commandType`/`metadata` was invalid
      */
     sendCommand(commandType: string, metadata: object): boolean;
 
@@ -7085,7 +7266,7 @@ declare namespace hs.mouse {
     /**
      * Returns the name of the cursor type currently set by this application.
      * @remarks This reflects the cursor set by the Hammerspoon process. If another application
-     * @returns A string such as `"arrow"`, `"iBeam"`, `"crosshair"`, `"pointingHand"`,
+     * @returns A string such as `"arrow"`, `"iBeam"`, `"crosshair"`, `"pointingHand"`, `"openHand"`, `"closedHand"`, `"resizeLeft"`, `"resizeRight"`, `"resizeLeftRight"`, `"resizeUp"`, `"resizeDown"`, `"resizeUpDown"`, `"operationNotAllowed"`, `"dragLink"`, `"dragCopy"`, `"contextualMenu"`, `"iBeamCursorForVerticalLayout"`, or `"unknown"`.
      */
     function currentCursorType(): string;
 
@@ -7112,28 +7293,57 @@ declare namespace hs.mqtt {
      * `mqtt://` (TCP, port 1883), `mqtts://` (TLS, port 8883), `ws://` (WebSocket, port 80) or
      * `wss://` (WebSocket over TLS, port 443). A URL may include a port, a username and password
      * (`mqtt://user:pass@host`), and for WebSockets a path (defaults to `/mqtt`).
-     *
-     * Options (all optional, and overriding anything given in the URL):
-     *  - `port`: the broker's port
-     *  - `clientID`: the MQTT client identifier. Defaults to `"hammerspoon-"` followed by eight random characters. Brokers disconnect an existing client when another connects with the same identifier
-     *  - `username`, `password`: credentials for the broker
-     *  - `tls`: `true` to connect with TLS
-     *  - `websocket`: `true` to connect over a WebSocket, and `websocketPath` for its path
-     *  - `version`: the MQTT version, `"3.1.1"` (the default) or `"5"`
-     *  - `keepAlive`: seconds between keep-alive pings. Defaults to `60`
-     *  - `connectTimeout`: seconds to wait for the broker to accept the connection. Defaults to `10`
-     *  - `timeout`: seconds to wait for the broker to acknowledge a `subscribe()`, an `unsubscribe()`, or a `publish()` with QoS 1 or 2, before its Promise rejects. Defaults to `5`
-     *  - `cleanSession`: `false` to ask the broker to keep the client's subscriptions and queued messages while it's disconnected. Defaults to `true`
-     *  - `will`: `{topic, payload, qos, retain}`, a message the broker publishes if the client disconnects without calling `disconnect()`
-     *  - `reconnectInterval`: seconds to wait before trying to reconnect when the connection is lost, retrying until `disconnect()` is called. While the network is unavailable, the client waits for it to return instead. Defaults to `0`, which doesn't reconnect
-     *  - `caCertificate`: the CA certificate to trust for the broker instead of the system's, e.g. for a self-signed certificate: the path of a DER or PEM file, or `"keychain:<name>"` for the certificates with that name in your keychain. Without it, the broker's certificate must be trusted by macOS, which includes CA certificates you've added to your keychain and marked as trusted
-     *  - `clientCertificate`: the path of a PKCS#12 (.p12) file with a certificate and private key to identify the client, and `clientCertificatePassword` for its password
-     *  - `allowUntrustedCertificates`: `true` to accept any certificate from the broker. This makes the connection insecure, so use `caCertificate` instead if you can
      * @param server The broker's host name or URL
-     * @param options Connection options
+     * @param options Connection options, which override anything given in the URL
      * @returns A new `HSMQTTClient`, or `null` if the server or options are invalid (the reason is logged to the Console)
      */
-    function create(server: string, options?: {port?: number, clientID?: string, username?: string, password?: string, tls?: boolean, websocket?: boolean, websocketPath?: string, version?: "3.1.1" | "5", keepAlive?: number, connectTimeout?: number, timeout?: number, cleanSession?: boolean, will?: {topic: string, payload?: string, qos?: 0 | 1 | 2, retain?: boolean}, reconnectInterval?: number, caCertificate?: string, clientCertificate?: string, clientCertificatePassword?: string, allowUntrustedCertificates?: boolean}): HSMQTTClient | null;
+    function create(server: string, options?: {
+        /** The broker's port */
+        port?: number;
+        /** The MQTT client identifier. Defaults to `"hammerspoon-"` followed by eight random characters. Brokers disconnect an existing client when another connects with the same identifier */
+        clientID?: string;
+        /** The username for the broker */
+        username?: string;
+        /** The password for the broker */
+        password?: string;
+        /** `true` to connect with TLS */
+        tls?: boolean;
+        /** `true` to connect over a WebSocket */
+        websocket?: boolean;
+        /** The WebSocket's path. Defaults to `/mqtt` */
+        websocketPath?: string;
+        /** The MQTT version. Defaults to `"3.1.1"` */
+        version?: "3.1.1" | "5";
+        /** Seconds between keep-alive pings. Defaults to `60` */
+        keepAlive?: number;
+        /** Seconds to wait for the broker to accept the connection. Defaults to `10` */
+        connectTimeout?: number;
+        /** Seconds to wait for the broker to acknowledge a `subscribe()`, an `unsubscribe()`, or a `publish()` with QoS 1 or 2, before its Promise rejects. Defaults to `5` */
+        timeout?: number;
+        /** `false` to ask the broker to keep the client's subscriptions and queued messages while it's disconnected. Defaults to `true` */
+        cleanSession?: boolean;
+        /** A message the broker publishes if the client disconnects without calling `disconnect()` */
+        will?: {
+            /** The topic to publish it to */
+            topic: string;
+            /** The message. Defaults to an empty one */
+            payload?: string;
+            /** Its quality of service. Defaults to `0` */
+            qos?: 0 | 1 | 2;
+            /** `true` for the broker to retain it. Defaults to `false` */
+            retain?: boolean;
+        };
+        /** Seconds to wait before trying to reconnect when the connection is lost, retrying until `disconnect()` is called. While the network is unavailable, the client waits for it to return instead. Defaults to `0`, which doesn't reconnect */
+        reconnectInterval?: number;
+        /** The CA certificate to trust for the broker instead of the system's, e.g. for a self-signed certificate: the path of a DER or PEM file, or `"keychain:<name>"` for the certificates with that name in your keychain. Without it, the broker's certificate must be trusted by macOS, which includes CA certificates you've added to your keychain and marked as trusted */
+        caCertificate?: string;
+        /** The path of a PKCS#12 (.p12) file with a certificate and private key to identify the client */
+        clientCertificate?: string;
+        /** The password for `clientCertificate` */
+        clientCertificatePassword?: string;
+        /** `true` to accept any certificate from the broker. This makes the connection insecure, so use `caCertificate` instead if you can */
+        allowUntrustedCertificates?: boolean;
+    }): HSMQTTClient | null;
 
 }
 
@@ -7358,8 +7568,8 @@ declare namespace hs.network {
      * The store holds live network configuration for the running system — interface addresses,
      * routing, DNS servers, proxy settings, VPN state, and more. Keys follow a hierarchical
      * path convention (e.g. `"State:/Network/Global/IPv4"`).
-     * @param pattern An optional regular expression that filters which keys are included.
-     * @returns A dictionary mapping key strings to their current values. Values may be
+     * @param pattern An optional regular expression that filters which keys are included. Omit or pass `null` to return all keys (equivalent to `".*"`).
+     * @returns A dictionary mapping key strings to their current values. Values may be dictionaries, arrays, strings, or numbers depending on the key.
      */
     function configurationStore(pattern: string | null): Record<string, any>;
 
@@ -7987,6 +8197,18 @@ declare class HSOCRResult {
  *   await hs.osascript.applescript('tell application "Music" to play');
  * }
  * ```
+ *
+ * ## No user interface
+ *
+ * Scripts cannot show user interface of their own. The helper process runs in
+ * the background, so Standard Additions commands that interact with the user,
+ * such as `display dialog`, fail with the error "No user interaction allowed."
+ * (`success` is `false`). Scripts can still tell
+ * other applications to do things, including showing their own windows.
+ *
+ * To interact with the user, use Hammerspoon's own APIs instead, such as
+ * `hs.ui.dialog()`, `hs.ui.alert()`, `hs.ui.textPrompt()`, `hs.ui.filePicker()`
+ * or `hs.notify`, and pass the results to your script if needed.
  *
  * ## Sync API
  *
@@ -8620,7 +8842,7 @@ declare namespace hs.power {
      *
      * Creates an IOKit power assertion that stops macOS from allowing the specified
      * type of sleep. Call `allowSleep` with the same type to release the assertion.
-     * @param type The sleep type to prevent. One of: `"display"` (prevent display
+     * @param type The sleep type to prevent. One of: `"display"` (prevent display idle sleep), `"systemIdle"` (prevent system idle sleep), `"system"` (prevent all system sleep, including from power button or lid close).
      * @returns `true` if the assertion was created successfully.
      */
     function preventSleep(type: string): boolean;
@@ -8915,20 +9137,20 @@ declare namespace hs.screen {
      * The names Mission Control shows for each space, such as "Desktop 2" or "Safari". This
      * opens Mission Control briefly to read them, and needs Accessibility permission. For a
      * desktop's number without opening Mission Control, use `HSSpace.desktopNumber`.
-     * @returns A Promise that resolves to an object mapping
+     * @returns A Promise that resolves to an object mapping each space's ID to its name, or rejects with the reason they couldn't be read
      */
     function missionControlNames(): Promise<Record<string, string>>;
 
     /**
      * Opens Mission Control, and keeps it open until `closeMissionControl()`, even across other
      * Spaces operations that use it. Needs Accessibility permission.
-     * @returns A Promise that resolves once Mission Control is fully open, or
+     * @returns A Promise that resolves once Mission Control is fully open, or rejects with the reason it couldn't be opened
      */
     function openMissionControl(): Promise<void>;
 
     /**
      * Closes Mission Control, if it's open. Needs Accessibility permission.
-     * @returns A Promise that resolves once Mission Control has fully closed,
+     * @returns A Promise that resolves once Mission Control has fully closed, or rejects with the reason it couldn't be closed
      */
     function closeMissionControl(): Promise<void>;
 
@@ -9123,7 +9345,7 @@ declare class HSScreen {
     /**
      * Adds a desktop to the end of this screen's spaces, by opening Mission Control and
      * clicking its add button. Needs Accessibility permission.
-     * @returns A Promise that resolves to the new desktop, or rejects with
+     * @returns A Promise that resolves to the new desktop, or rejects with the reason it couldn't be added
      */
     addSpace(): Promise<HSSpace>;
 
@@ -9244,7 +9466,7 @@ declare class HSSpace {
     /**
      * Switches this space's screen to this space, by opening Mission Control and clicking it.
      * Needs Accessibility permission.
-     * @returns A Promise that resolves once the screen is showing this space
+     * @returns A Promise that resolves once the screen is showing this space and Mission Control has closed, or rejects with the reason it couldn't switch
      */
     goto(): Promise<void>;
 
@@ -9254,13 +9476,13 @@ declare class HSSpace {
      *
      * Only desktops can be removed - not fullscreen spaces - and macOS won't remove a screen's
      * only desktop, or the desktop the screen is currently showing.
-     * @returns A Promise that resolves once the desktop has gone, or rejects
+     * @returns A Promise that resolves once the desktop has gone, or rejects with the reason it couldn't be removed
      */
     remove(): Promise<void>;
 
     /**
      * A summary of the space, for `JSON.stringify()` and the Console
-     * @returns An object with the space's `id`, `uuid`, `type`, `screen` (its UUID),
+     * @returns An object with the space's `id`, `uuid`, `type`, `screen` (its UUID), `desktopNumber`, `isCurrent` and `isFocused`
      */
     toJSON(): Record<string, any>;
 
@@ -10574,9 +10796,10 @@ declare namespace hs.spoons {
      *
      * If the object has a `bindings` object (its actions, keyed by name), it's given a generic
      * `bindHotkeys(mapping)` before `init()` runs, which binds the hotkeys in `mapping` (e.g.
-     * `{ show: [["cmd", "alt"], "g"] }`) to those actions. This replaces any `bindHotkeys()` the
-     * Spoon exports itself. A Spoon without `bindings` keeps its own `bindHotkeys()`, if it has
-     * one. See the Spoons guide for the details.
+     * `{ show: [["cmd", "alt"], "g"] }`) to those actions, and an `unbindHotkeys(actions)` that
+     * unbinds them again. These replace any `bindHotkeys()` and `unbindHotkeys()` the Spoon
+     * exports itself. A Spoon without `bindings` keeps its own, if it has them. See the Spoons
+     * guide for the details.
      *
      * `path` is for developing a Spoon: it loads the Spoon straight from that directory (such as
      * a `.spoon2` bundle in your own checkout of its repository), instead of from `Spoons/`, so
@@ -10589,11 +10812,14 @@ declare namespace hs.spoons {
      * or `EINVALIDSPOON` if the Spoon is malformed. An exception thrown by the Spoon's own code is
      * passed on as it is.
      * @param name The Spoon's name, matching its directory name under `Spoons/`. It's also the name it's stored under on `hs.spoons`.
-     * @param options `path` is a directory to load the Spoon from instead of `Spoons/`. A relative path is relative to your config directory, and `~` is your home directory.
+     * @param options Where to load the Spoon from
      * @returns Whatever the Spoon's `init.js` assigned to `module.exports`
      * @throws {Error} Throws an Error on failure; wrap calls in try/catch to handle it.
      */
-    function load(name: string, options?: {path?: string}): Object;
+    function load(name: string, options?: {
+        /** A directory to load the Spoon from instead of `Spoons/`. A relative path is relative to your config directory, and `~` is your home directory. */
+        path?: string;
+    }): Object;
 
     /**
      * Download a Spoon and install it into the `Spoons` directory. It isn't loaded: call
@@ -10608,18 +10834,32 @@ declare namespace hs.spoons {
      * `EINTEGRITY` (the download didn't match `sha256`), `EINVALIDSPOON`, `EEXISTS`, or `EIO` (for
      * anything else, such as failing to write the Spoon to disk).
      * @param name The name of the Spoon to install
-     * @param options `source` is a GitHub repository (`"owner/repo"` or its `https://github.com/...` URL) or the `https://` URL of a zip file. `ref` is a branch, tag or commit to install from (GitHub only; the default branch if omitted). `sha256` is the expected SHA-256 of the download. `force: true` replaces a Spoon that's already installed, rather than failing.
+     * @param options Where to install the Spoon from
      * @returns Resolves with the installed Spoon's details
      */
-    function install(name: string, options: {source: string, ref?: string, sha256?: string, force?: boolean}): Promise<{name: string, version: string, author: string, description: string, source: string, ref: string | null, commit: string | null}>;
+    function install(name: string, options: {
+        /** A GitHub repository (`"owner/repo"` or its `https://github.com/...` URL) or the `https://` URL of a zip file */
+        source: string;
+        /** A branch, tag or commit to install from (GitHub only; the default branch if omitted) */
+        ref?: string;
+        /** The expected SHA-256 of the download */
+        sha256?: string;
+        /** `true` replaces a Spoon that's already installed, rather than failing */
+        force?: boolean;
+    }): Promise<{name: string, version: string, author: string, description: string, source: string, ref: string | null, commit: string | null}>;
 
     /**
      * List the Spoons that can be installed from a source, without installing anything.
      * @param source A GitHub repository (`"owner/repo"` or its `https://github.com/...` URL) or the `https://` URL of a zip file
-     * @param options As for `install()`
+     * @param options Where to look, as for `install()`
      * @returns Resolves with the Spoons found
      */
-    function available(source: string, options?: {ref?: string, sha256?: string}): Promise<{name: string, version: string, author: string, description: string}[]>;
+    function available(source: string, options?: {
+        /** A branch, tag or commit to look in (GitHub only; the default branch if omitted) */
+        ref?: string;
+        /** The expected SHA-256 of the download */
+        sha256?: string;
+    }): Promise<{name: string, version: string, author: string, description: string}[]>;
 
     /**
      * Update an installed Spoon: download it again from where it was installed from (the same
@@ -10635,6 +10875,22 @@ declare namespace hs.spoons {
      * @returns Resolves with true if the Spoon was updated, or false if it was already up to date
      */
     function update(name: string): Promise<boolean>;
+
+    /**
+     * Update every installed Spoon, as `update()` does, logging each one to the Console as it's
+     * done, and then a summary. Spoons installed from the same source share one download, and
+     * different sources are downloaded one at a time. Spoons installed some other way than by
+     * `install()` (such as by opening a `.spoon2` file) are skipped, since there's nowhere to
+     * update them from. A Spoon that fails to update doesn't stop the others. `isUpdating` is
+     * true until they've all finished.
+     *
+     * Typing `hs.spoons.updateAll()` into the Console is enough: the updates start straight away,
+     * and their progress is logged there. The returned Promise is for code that wants the
+     * results. It never rejects: a Spoon that couldn't be updated has a status of `"failed"`, and
+     * an `error` with the code and message `update()` would have rejected with.
+     * @returns Resolves with what happened to each installed Spoon, sorted by name
+     */
+    function updateAll(): Promise<{name: string, status: "updated" | "upToDate" | "skipped" | "failed", error: {code: string, message: string} | null}[]>;
 
     /**
      * Remove an installed Spoon. If it's already loaded, it keeps running until your config is
@@ -10676,10 +10932,35 @@ declare namespace hs.spoons {
      * `ENOTINSTALLED` if the Spoon isn't installed and no `source` was given, or the error thrown by
      * loading or configuring the Spoon.
      * @param name The name of the Spoon
-     * @param options `source`, `ref` and `sha256` say where to install the Spoon from, as for `hs.spoons.install()`. `path` loads it from a directory instead (relative to your config directory), as for `hs.spoons.load()`, and takes precedence over `source`. `config` holds properties to set on the Spoon's object; which ones it reads is up to the Spoon. `hotkeys` is passed to the Spoon's `bindHotkeys()`, or `"default"` passes its `defaultHotkeys`. `fn` is called with the Spoon after it's configured. `start: true` calls its `start()`. `disable: true` does nothing at all, which is easier than commenting the call out.
+     * @param options How to install, load and configure the Spoon
      * @returns Resolves with the Spoon once it's loaded and configured, or null if `disable` is true
      */
-    function use(name: string, options: {source?: string, ref?: string, sha256?: string, path?: string, config?: Record<string, any>, hotkeys?: Record<string, any> | "default", fn?: (spoon: Object) => void, start?: boolean, disable?: boolean}): Promise<Object | null>;
+    function use(name: string, options?: {
+        /** Where to install the Spoon from if it isn't installed, as for `hs.spoons.install()` */
+        source?: string;
+        /** The branch, tag or commit to install from, as for `hs.spoons.install()` */
+        ref?: string;
+        /** The expected SHA-256 of the download, as for `hs.spoons.install()` */
+        sha256?: string;
+        /** A directory to load the Spoon from instead (relative to your config directory), as for `hs.spoons.load()`. Takes precedence over `source`, `ref` and `sha256` */
+        path?: string;
+        /** Properties to set on the Spoon's object; which ones it reads is up to the Spoon */
+        config?: Record<string, any>;
+        /** Passed to the Spoon's `bindHotkeys()`, or `"default"` passes its `defaultHotkeys` */
+        hotkeys?: Record<string, any> | "default";
+        /** Called with the Spoon after it's configured */
+        fn?: (spoon: Object) => void;
+        /** `true` calls the Spoon's `start()` last */
+        start?: boolean;
+        /** `true` does nothing at all, which is easier than commenting the call out */
+        disable?: boolean;
+    }): Promise<Object | null>;
+
+    /**
+     * Whether `update()` or `updateAll()` is running. It stays true for the whole of an
+     * `updateAll()`.
+     */
+    const isUpdating: boolean;
 
 }
 
@@ -11294,7 +11575,7 @@ declare namespace hs.task {
      * @param args - Array of arguments
      * @param options - Options object or legacy callback
      * @param legacyStreamCallback - Legacy streaming callback (optional)
-     * @returns The task's result
+     * @returns The task's result. If the task exits with a non-zero status or is killed by a signal, the promise rejects with an Error that also has the result's exitCode, stdout, stderr and reason
      */
     function runAsync(launchPath: string, args: string[], options: Object|Function, legacyStreamCallback: Function): Promise<{exitCode: number, stdout: string, stderr: string}>;
 
@@ -11375,12 +11656,14 @@ declare class HSTask {
 
     /**
      * Write data to the task's stdin
+     * @remarks The data is written in the background, in the order `sendInput()` was called, so a large write doesn't block Hammerspoon while the task reads it. It has no effect before the task has started, after it has finished, or after `closeInput()`.
      * @param data The string data to write
      */
     sendInput(data: string): void;
 
     /**
      * Close the task's stdin
+     * @remarks Any data passed to `sendInput()` is still written before stdin is closed.
      */
     closeInput(): void;
 
@@ -11453,6 +11736,13 @@ declare class TaskBuilder {
      * @returns This builder, for chaining
      */
     onOutput(callback: Function): TaskBuilder;
+
+    /**
+     * Set text to write to the task's standard input when it is run with run(). A task made with build() has to be given its input with sendInput() and closeInput() after start(), so build() throws if this has been set
+     * @param input - Text to write to standard input
+     * @returns This builder, for chaining
+     */
+    withInput(input: string): TaskBuilder;
 
     /**
      * Build and run the task
@@ -11724,7 +12014,7 @@ declare class HSTranslationSession {
     /**
      * Translate a string from the session's source language to its target language.
      * @param text The text to translate.
-     * @returns A Promise resolving to the translated string,
+     * @returns A Promise resolving to the translated string, or rejecting with an error message if translation fails.
      */
     translate(text: string): Promise<string>;
 
@@ -12002,10 +12292,14 @@ declare namespace hs.ui {
      *
      * Creates a borderless window that can contain custom UI elements built using a declarative,
      * SwiftUI-like syntax with shapes, text, and layout containers.
-     * @param dict Dictionary with keys: `x`, `y`, `w`, `h` (all numbers)
+     *
+     * The window is placed in the same screen coordinates as `hs.screen` and `hs.window`:
+     * `y = 0` is the top of the primary screen, and `y` increases downward. Like `hs.window`'s
+     * `frame`, the rect is the whole window, including its title bar if it has one.
+     * @param rect The window's frame: an HSRect (e.g. a screen's `frame`) or a dictionary with keys `x`, `y`, `w`, `h` (all numbers)
      * @returns An `HSUIWindow` object for chaining
      */
-    function window(dict: Record<string, any>): HSUIWindow;
+    function window(rect: HSRect | object): HSUIWindow;
 
     /**
      * Create a temporary on-screen alert
@@ -12308,7 +12602,7 @@ declare class HSUIWindow {
 
     /**
      * Add a text element
-     * @param content The text to display — a plain JS string for static text,
+     * @param content The text to display — a plain JS string for static text, or an `HSString` object (from `hs.ui.string()`) for reactive text
      * @returns Self for chaining (apply modifiers like `font()`, `foregroundColor()`)
      */
     text(content: string | HSString): HSUIWindow;
@@ -12333,8 +12627,8 @@ declare class HSUIWindow {
 
     /**
      * Add a button element
-     * @param label The button label — a plain JS string for static text,
-     * @returns Self for chaining (apply `.fill()`, `.cornerRadius()`, `.font()`,
+     * @param label The button label — a plain JS string for static text, or an `HSString` object (from `hs.ui.string()`) for reactive text
+     * @returns Self for chaining (apply `.fill()`, `.cornerRadius()`, `.font()`, `.foregroundColor()`, `.frame()`, `.onClick()` etc.)
      */
     button(label: string | HSString): HSUIWindow;
 
@@ -13496,9 +13790,32 @@ declare namespace hs.wifi {
 declare namespace hs.window {
     /**
      * Get the currently focused window
+     *
+     * This is the window with keyboard focus, which isn't always a window of `hs.application.frontmost()`:
+     * panels that take focus without activating their app (such as Spotlight's search panel) are returned too.
      * @returns The focused window, or nil if none
      */
     function focusedWindow(): HSWindow | null;
+
+    /**
+     * Get the frontmost window
+     *
+     * This is the focused window or, if no window has focus (for example when the desktop is clicked, or the
+     * active application has no windows open), the first window from `orderedWindows()`.
+     * @returns The frontmost window, or nil if there are no windows
+     */
+    function frontmostWindow(): HSWindow | null;
+
+    /**
+     * Get the window with the given ID
+     *
+     * This is much faster than searching `allWindows()` for the ID, because it only asks the
+     * application that owns the window for its windows. Like `allWindows()`, this can find windows
+     * in native fullscreen and on other Spaces, with the same limitation.
+     * @param id The window's ID (see the `id` property on `hs.window` objects)
+     * @returns The window, or null if there is no window with that ID
+     */
+    function forID(id: number): HSWindow | null;
 
     /**
      * Get all windows from all applications
@@ -13574,7 +13891,7 @@ declare namespace hs.window {
      * those from `HSSpace.windowIDs()`.
      * @param id The window's ID
      * @param space The desktop to move the window to
-     * @returns A Promise that resolves once the window is on that space, or
+     * @returns A Promise that resolves once the window is on that space, or rejects with the reason it couldn't be moved
      */
     function moveToSpaceForID(id: number, space: HSSpace): Promise<void>;
 
@@ -13645,7 +13962,7 @@ declare class HSWindow {
      * Only windows on a desktop can be moved, and only to a desktop - not to or from a
      * fullscreen space. Windows set to appear on every space can't be moved either.
      * @param space The desktop to move the window to
-     * @returns A Promise that resolves once the window is on that space, or
+     * @returns A Promise that resolves once the window is on that space, or rejects with the reason it couldn't be moved
      */
     moveToSpace(space: HSSpace): Promise<void>;
 
@@ -13658,7 +13975,7 @@ declare class HSWindow {
      * The application finishes coming to the front after this returns, and some applications then bring
      * a different window forward, so this makes the window main again 0.3 seconds later. That is skipped
      * if another of the application's windows has been chosen in the meantime, or if `focus()` is called again.
-     * @returns true if the window was made main and its application was brought to the front. The window
+     * @returns true if the window was made main and its application was brought to the front. The window may not be the focused window yet; check `hs.window.focusedWindow()` after a short delay if it matters.
      */
     focus(): boolean;
 
@@ -13704,6 +14021,126 @@ declare class HSWindow {
      * Center the window on the screen
      */
     centerOnScreen(): void;
+
+    /**
+     * The windows to the right of this one, nearest first
+     *
+     * Windows straight ahead are preferred to nearer windows off to the side.
+     * @param options How to choose the windows
+     * @returns The windows to the right of this one, nearest first
+     */
+    windowsToEast(options?: {
+        /** The windows to choose from, e.g. those allowed by a window filter. Defaults to every window on screen. Windows that aren't on screen are always ignored */
+        windows?: HSWindow[];
+        /** `true` to put windows that can be seen before windows hidden behind others */
+        frontmost?: boolean;
+        /** `true` to only consider windows within 45° of the direction, rather than anywhere on that side of this window */
+        strict?: boolean;
+    }): HSWindow[];
+
+    /**
+     * Focuses the nearest window to the right of this one
+     * @param options How to choose the windows
+     * @returns `true` if a window was focused, `false` if there was none to focus
+     */
+    focusWindowEast(options?: {
+        /** The windows to choose from, e.g. those allowed by a window filter. Defaults to every window on screen. Windows that aren't on screen are always ignored */
+        windows?: HSWindow[];
+        /** `true` to put windows that can be seen before windows hidden behind others */
+        frontmost?: boolean;
+        /** `true` to only consider windows within 45° of the direction, rather than anywhere on that side of this window */
+        strict?: boolean;
+    }): boolean;
+
+    /**
+     * The windows to the left of this one, nearest first
+     *
+     * Windows straight ahead are preferred to nearer windows off to the side.
+     * @param options How to choose the windows
+     * @returns The windows to the left of this one, nearest first
+     */
+    windowsToWest(options?: {
+        /** The windows to choose from, e.g. those allowed by a window filter. Defaults to every window on screen. Windows that aren't on screen are always ignored */
+        windows?: HSWindow[];
+        /** `true` to put windows that can be seen before windows hidden behind others */
+        frontmost?: boolean;
+        /** `true` to only consider windows within 45° of the direction, rather than anywhere on that side of this window */
+        strict?: boolean;
+    }): HSWindow[];
+
+    /**
+     * Focuses the nearest window to the left of this one
+     * @param options How to choose the windows
+     * @returns `true` if a window was focused, `false` if there was none to focus
+     */
+    focusWindowWest(options?: {
+        /** The windows to choose from, e.g. those allowed by a window filter. Defaults to every window on screen. Windows that aren't on screen are always ignored */
+        windows?: HSWindow[];
+        /** `true` to put windows that can be seen before windows hidden behind others */
+        frontmost?: boolean;
+        /** `true` to only consider windows within 45° of the direction, rather than anywhere on that side of this window */
+        strict?: boolean;
+    }): boolean;
+
+    /**
+     * The windows above this one, nearest first
+     *
+     * Windows straight ahead are preferred to nearer windows off to the side.
+     * @param options How to choose the windows
+     * @returns The windows above this one, nearest first
+     */
+    windowsToNorth(options?: {
+        /** The windows to choose from, e.g. those allowed by a window filter. Defaults to every window on screen. Windows that aren't on screen are always ignored */
+        windows?: HSWindow[];
+        /** `true` to put windows that can be seen before windows hidden behind others */
+        frontmost?: boolean;
+        /** `true` to only consider windows within 45° of the direction, rather than anywhere on that side of this window */
+        strict?: boolean;
+    }): HSWindow[];
+
+    /**
+     * Focuses the nearest window above this one
+     * @param options How to choose the windows
+     * @returns `true` if a window was focused, `false` if there was none to focus
+     */
+    focusWindowNorth(options?: {
+        /** The windows to choose from, e.g. those allowed by a window filter. Defaults to every window on screen. Windows that aren't on screen are always ignored */
+        windows?: HSWindow[];
+        /** `true` to put windows that can be seen before windows hidden behind others */
+        frontmost?: boolean;
+        /** `true` to only consider windows within 45° of the direction, rather than anywhere on that side of this window */
+        strict?: boolean;
+    }): boolean;
+
+    /**
+     * The windows below this one, nearest first
+     *
+     * Windows straight ahead are preferred to nearer windows off to the side.
+     * @param options How to choose the windows
+     * @returns The windows below this one, nearest first
+     */
+    windowsToSouth(options?: {
+        /** The windows to choose from, e.g. those allowed by a window filter. Defaults to every window on screen. Windows that aren't on screen are always ignored */
+        windows?: HSWindow[];
+        /** `true` to put windows that can be seen before windows hidden behind others */
+        frontmost?: boolean;
+        /** `true` to only consider windows within 45° of the direction, rather than anywhere on that side of this window */
+        strict?: boolean;
+    }): HSWindow[];
+
+    /**
+     * Focuses the nearest window below this one
+     * @param options How to choose the windows
+     * @returns `true` if a window was focused, `false` if there was none to focus
+     */
+    focusWindowSouth(options?: {
+        /** The windows to choose from, e.g. those allowed by a window filter. Defaults to every window on screen. Windows that aren't on screen are always ignored */
+        windows?: HSWindow[];
+        /** `true` to put windows that can be seen before windows hidden behind others */
+        frontmost?: boolean;
+        /** `true` to only consider windows within 45° of the direction, rather than anywhere on that side of this window */
+        strict?: boolean;
+    }): boolean;
 
     /**
      * Capture the current on-screen contents of this window as an image.
@@ -13775,6 +14212,18 @@ declare class HSWindow {
     readonly isStandard: boolean;
 
     /**
+     * The window's accessibility role, usually `"AXWindow"`, or null if it can't be read
+     */
+    readonly role: string | null;
+
+    /**
+     * The window's accessibility subrole, which says what kind of window it is: e.g.
+     * `"AXStandardWindow"` for an ordinary window, `"AXDialog"`, `"AXSystemDialog"` or
+     * `"AXFloatingWindow"`. Null if the window has no subrole, or it can't be read.
+     */
+    readonly subrole: string | null;
+
+    /**
      * The window's position on screen, as an HSPoint
      */
     position: HSPoint | null;
@@ -13804,6 +14253,477 @@ declare class HSWindow {
      * `hs.screen.spacesAvailable()`).
      */
     readonly spaces: HSSpace[];
+
+}
+
+/**
+ * # Window filters
+ *
+ * A window filter picks out some of the windows on your Mac with a set of rules, such as "visible
+ * windows in the current Space, except Finder's". You can ask a filter for the windows it allows
+ * right now, or listen for events about them: windows being created, focused, moved, minimized,
+ * joining or leaving the filter, and so on.
+ *
+ * ```js
+ * // Every visible window of every app, except a few utility apps
+ * const wf = hs.windowfilter.defaultFilter
+ *
+ * // Only Safari and Mail's visible windows
+ * const mailAndWeb = hs.windowfilter.create(["Safari", "Mail"])
+ *
+ * // Visible, non-fullscreen windows in the current Space; no windows at all from Finder, and
+ * // only titled windows from Terminal
+ * const custom = hs.windowfilter.create({
+ *     override: { currentSpace: true, fullscreen: false },
+ *     default: { visible: true },
+ *     apps: { Finder: false, "com.apple.Terminal": { visible: true, allowTitles: 1 } },
+ * })
+ *
+ * custom.on("windowFocused", (win, appName) => console.log(appName + ": " + win.title))
+ * ```
+ *
+ * ## Rules
+ *
+ * A window must pass the `override` rule, if there is one. Then the rule for its application
+ * decides, or the `default` rule if the application has none of its own. An application rule
+ * replaces the default rule rather than adding to it.
+ *
+ * A rule is `true` (the application's visible windows), `false` (none of them), or an object of
+ * conditions, all of which must hold:
+ *
+ * - `visible`: `true` for only visible windows (neither minimized nor hidden), `false` for only
+ *   invisible ones
+ * - `currentSpace`: `true` for only windows in a Space currently shown, `false` for only
+ *   windows in other Spaces. Minimized and hidden windows count as being in every Space.
+ * - `fullscreen`, `focused`, `hasTitlebar`: `true` to require the window to be fullscreen,
+ *   focused, or to have a titlebar; `false` to require it not to be
+ * - `activeApplication`: `true` for only windows of the active application, `false` for only
+ *   other applications' windows
+ * - `allowTitles`: a number, for windows whose titles are at least that many characters long
+ *   (so `1` rejects untitled windows); or a string (an exact title), a RegExp, or an array of
+ *   them, for windows whose titles match one
+ * - `rejectTitles`: a string, RegExp, or array of them; windows whose titles match one are rejected
+ * - `allowRegions`, `rejectRegions`: an `HSRect` (or `{x, y, w, h}`), or an array of them.
+ *   A window is in a region if at least half of it is inside, or it covers at least half of the
+ *   region.
+ * - `allowScreens`, `rejectScreens`: an `HSScreen`, a screen's name or UUID, or an array of
+ *   them, for the screen holding most of the window
+ * - `allowRoles`: a window subrole (see `HSWindow.subrole`), an array of them, or `"*"` for any
+ *   window. Defaults to `hs.windowfilter.allowedWindowRoles`, except in the override rule,
+ *   which allows any subrole unless it says otherwise.
+ *
+ * Regions and screens only apply to visible windows. RegExps support the `i`, `m` and `s` flags.
+ *
+ * Hammerspoon's own windows are never included.
+ *
+ * ## Applications that turn Accessibility off
+ *
+ * Window filters see windows through the Accessibility API, which an application can turn off
+ * for itself (Firefox does in kiosk mode). Such an application's windows never appear in any
+ * filter. `hs.windowfilter.inaccessibleApplications()` lists them, and the module's
+ * `inaccessibleApplication` event reports each one as it's found, so you can still offer them
+ * some other way, e.g. by activating the application.
+ */
+declare namespace hs.windowfilter {
+    /**
+     * Creates a window filter
+     * @param rules What the filter allows: omit it for a copy of `hs.windowfilter.defaultFilter` (including any changes you've made to it); an application's name or bundle ID, or an array of them, for those applications' visible windows; a function, called with each window, that returns `true` to allow it; or an object of rules:
+     * @returns The new filter
+     * @throws {Error} Throws an Error on failure; wrap calls in try/catch to handle it.
+     */
+    function create(rules?: {override?: boolean | object, default?: boolean | object, apps?: Record<string, boolean | object>, sortOrder?: "focusedLast" | "focused" | "createdLast" | "created"} | string | string[] | ((window: HSWindow) => boolean)): HSWindowFilter | null;
+
+    /**
+     * Focuses the nearest window to the right of the focused one, among those in
+     * `hs.windowfilter.currentSpaceFilter`, only considering windows within 45° of that direction
+     * @returns `true` if a window was focused
+     */
+    function focusEast(): boolean;
+
+    /**
+     * Focuses the nearest window to the left of the focused one, among those in
+     * `hs.windowfilter.currentSpaceFilter`, only considering windows within 45° of that direction
+     * @returns `true` if a window was focused
+     */
+    function focusWest(): boolean;
+
+    /**
+     * Focuses the nearest window above the focused one, among those in
+     * `hs.windowfilter.currentSpaceFilter`, only considering windows within 45° of that direction
+     * @returns `true` if a window was focused
+     */
+    function focusNorth(): boolean;
+
+    /**
+     * Focuses the nearest window below the focused one, among those in
+     * `hs.windowfilter.currentSpaceFilter`, only considering windows within 45° of that direction
+     * @returns `true` if a window was focused
+     */
+    function focusSouth(): boolean;
+
+    /**
+     * The running applications that have turned the Accessibility API off for themselves (e.g.
+     * Firefox in kiosk mode), so no window filter can see their windows. Hammerspoon stops asking
+     * such an application until it quits.
+     *
+     * While any filter or `inaccessibleApplication` listener is active, this is what Hammerspoon
+     * has found so far, at no cost; otherwise, it asks every application. It's empty if
+     * Hammerspoon hasn't been given Accessibility permission.
+     * @returns The applications
+     */
+    function inaccessibleApplications(): HSApplication[];
+
+    /**
+     * Register a listener for window filter module events.
+     *
+     * `"inaccessibleApplication"` fires when an application is found to have turned the
+     * Accessibility API off for itself (e.g. Firefox in kiosk mode), so no window filter can see its
+     * windows. It fires once per launch of such an application, for applications found after the
+     * listener is registered; `hs.windowfilter.inaccessibleApplications()` lists the ones already
+     * known.
+     * @param event The event to listen for
+     * @param listener Called with the application
+     * @throws {Error} Throws an Error on failure; wrap calls in try/catch to handle it.
+     */
+    function on(event: "inaccessibleApplication", listener: (app: HSApplication) => void): void;
+
+    /**
+     * Remove a previously registered window filter module event listener.
+     * @param event The event the listener was registered for
+     * @param listener The function originally passed to `on`
+     */
+    function off(event: "inaccessibleApplication", listener: (app: HSApplication) => void): void;
+
+    /**
+     * Register a listener that fires at most once, the next time a window filter module event happens. See `on()` for the events.
+     * @param event The event to listen for
+     * @param listener Called once, then automatically removed
+     * @throws {Error} Throws an Error on failure; wrap calls in try/catch to handle it.
+     */
+    function once(event: "inaccessibleApplication", listener: (app: HSApplication) => void): void;
+
+    /**
+     * The default window filter: the visible windows of every application, except some whose
+     * windows are fleeting or not really windows (Spotlight, Notification Center, menu bar
+     * utilities, and so on). It's shared by everything in your config, so change it with care,
+     * before creating other filters from it.
+     */
+    const defaultFilter: HSWindowFilter;
+
+    /**
+     * A copy of `hs.windowfilter.defaultFilter` that only allows windows in the current Space. It's
+     * made the first time you use it, from the default filter as it is then.
+     */
+    const currentSpaceFilter: HSWindowFilter;
+
+    /**
+     * The window subroles rules allow when they don't say which subroles they allow:
+     * `AXStandardWindow`, `AXDialog` and `AXSystemDialog` to begin with. Changing it affects
+     * every filter; to allow other subroles in one filter, give its rules `allowRoles`.
+     */
+    let allowedWindowRoles: string[];
+
+}
+
+/**
+ * A window filter: a set of rules choosing some of the windows on the system.
+ *
+ * Get the windows it allows with `windows()`, or listen for windows being created, moved,
+ * focused etc. with `on()`. Create one with `hs.windowfilter.create()`.
+ *
+ * ## Events
+ *
+ * Listeners are called with the window, its application's name, and the event's name. They're
+ * only told about windows the filter allows, or has just stopped allowing (so they hear why it
+ * stopped).
+ *
+ * - `windowCreated`, `windowDestroyed`. A destroyed window has gone, so only its `id` can still be
+ *   read (and its application's name is passed to the listener).
+ * - `windowMoved`: moved or resized, including going fullscreen
+ * - `windowFullscreened`, `windowUnfullscreened`
+ * - `windowMinimized`, `windowUnminimized`
+ * - `windowHidden`, `windowUnhidden`: its application was hidden or unhidden
+ * - `windowVisible`, `windowNotVisible`: it's visible when it's neither minimized nor hidden
+ * - `windowInCurrentSpace`, `windowNotInCurrentSpace`: whether it's on a Space currently shown.
+ *   Minimized and hidden windows count as being in every Space.
+ * - `windowOnScreen`, `windowNotOnScreen`: whether it's actually on screen: visible, and in a
+ *   Space currently shown
+ * - `windowFocused`, `windowUnfocused`
+ * - `windowTitleChanged`
+ *
+ * Five more events are about the filter's set of allowed windows:
+ *
+ * - `windowAllowed`: a window is now allowed. Emitted before any other event about it, e.g.
+ *   before `windowCreated` for a new window.
+ * - `windowRejected`: a window is no longer allowed, or was destroyed. Emitted after the events
+ *   that caused it.
+ * - `hasWindow`: the filter allows a window, having allowed none
+ * - `hasNoWindows`: the filter allows no windows any more. The listener gets the last one.
+ * - `windowsChanged`: the set of allowed windows changed. The listener gets one of the allowed
+ *   windows, or `null` if there are none.
+ *
+ * Moves, resizes and title changes are reported once the window has stopped changing for a
+ * moment, so dragging a window emits one `windowMoved`, not hundreds.
+ */
+declare class HSWindowFilter {
+    /**
+     * The windows this filter allows, sorted
+     * @param sortOrder How to sort them: most or least recently focused first, or newest or oldest first. Defaults to the filter's `sortOrder`
+     * @returns The windows
+     */
+    windows(sortOrder?: "focusedLast" | "focused" | "createdLast" | "created"): HSWindow[];
+
+    /**
+     * Whether this filter allows a window
+     * @param window The window
+     * @returns `true` if the window is allowed
+     */
+    isWindowAllowed(window: HSWindow | null): boolean;
+
+    /**
+     * Whether this filter could allow any of an application's windows: `false` if the
+     * application is rejected outright
+     * @param app The application's name or bundle ID
+     * @returns `false` if none of the application's windows can be allowed
+     */
+    isAppAllowed(app: string): boolean;
+
+    /**
+     * Replaces all of this filter's rules
+     * @param rules The rules, as for `hs.windowfilter.create()`
+     * @returns This filter
+     * @throws {Error} Throws an Error on failure; wrap calls in try/catch to handle it.
+     */
+    setRules(rules: object): HSWindowFilter | null;
+
+    /**
+     * Sets the rule for one application's windows, which replaces the default rule for them
+     * @param app The application's name or bundle ID
+     * @param rule `true` for its visible windows, `false` for none, an object of conditions (as for the `default` rule of `hs.windowfilter.create()`), or `null` to remove the application's rule so the default applies again
+     * @returns This filter
+     * @throws {Error} Throws an Error on failure; wrap calls in try/catch to handle it.
+     */
+    setAppRule(app: string, rule: boolean | object | null): HSWindowFilter | null;
+
+    /**
+     * Sets the rule for applications that have no rule of their own
+     * @param rule `true` for visible windows, `false` for none, an object of conditions, or `null` for every window with a standard role
+     * @returns This filter
+     * @throws {Error} Throws an Error on failure; wrap calls in try/catch to handle it.
+     */
+    setDefaultRule(rule: boolean | object | null): HSWindowFilter | null;
+
+    /**
+     * Sets the rule every window must pass, whatever its application's rule says
+     * @param rule `true` for visible windows only, `false` for none, an object of conditions, or `null` for no override rule
+     * @returns This filter
+     * @throws {Error} Throws an Error on failure; wrap calls in try/catch to handle it.
+     */
+    setOverrideRule(rule: boolean | object | null): HSWindowFilter | null;
+
+    /**
+     * Allows an application's visible windows. The same as `setAppRule(app, true)`.
+     * @param app The application's name or bundle ID
+     * @returns This filter
+     */
+    allowApp(app: string): HSWindowFilter;
+
+    /**
+     * Rejects all of an application's windows. The same as `setAppRule(app, false)`.
+     * @param app The application's name or bundle ID
+     * @returns This filter
+     */
+    rejectApp(app: string): HSWindowFilter;
+
+    /**
+     * Sets the override rule's `currentSpace` condition, leaving its other conditions alone
+     * @param value `true` to allow only windows in the current Space (along with minimized and hidden windows, which belong to every Space), `false` to reject them, or `null` to ignore Spaces
+     * @returns This filter
+     */
+    setCurrentSpace(value: boolean | null): HSWindowFilter;
+
+    /**
+     * A new filter with the same rules, which can then be changed without affecting this one
+     * @returns The new filter
+     */
+    duplicate(): HSWindowFilter;
+
+    /**
+     * Registers a listener for an event about this filter's windows. A filter with listeners
+     * keeps working after you drop your reference to it, until its listeners are removed or it's
+     * paused.
+     * @param event The event to listen for
+     * @param listener Called with the window, its application's name, and the event's name. Only `windowsChanged` passes `null`s, when there are no windows left
+     * @throws {Error} Throws an Error on failure; wrap calls in try/catch to handle it.
+     */
+    on(event: "windowCreated" | "windowDestroyed" | "windowMoved" | "windowFullscreened" | "windowUnfullscreened" | "windowMinimized" | "windowUnminimized" | "windowHidden" | "windowUnhidden" | "windowVisible" | "windowNotVisible" | "windowOnScreen" | "windowNotOnScreen" | "windowInCurrentSpace" | "windowNotInCurrentSpace" | "windowFocused" | "windowUnfocused" | "windowTitleChanged" | "windowAllowed" | "windowRejected" | "hasWindow" | "hasNoWindows" | "windowsChanged", listener: (window: HSWindow | null, appName: string | null, event: string) => void): void;
+
+    /**
+     * Removes a listener registered with `on()` or `once()`
+     * @param event The event it was registered for
+     * @param listener The function originally registered
+     */
+    off(event: "windowCreated" | "windowDestroyed" | "windowMoved" | "windowFullscreened" | "windowUnfullscreened" | "windowMinimized" | "windowUnminimized" | "windowHidden" | "windowUnhidden" | "windowVisible" | "windowNotVisible" | "windowOnScreen" | "windowNotOnScreen" | "windowInCurrentSpace" | "windowNotInCurrentSpace" | "windowFocused" | "windowUnfocused" | "windowTitleChanged" | "windowAllowed" | "windowRejected" | "hasWindow" | "hasNoWindows" | "windowsChanged", listener: (window: HSWindow | null, appName: string | null, event: string) => void): void;
+
+    /**
+     * Registers a listener that's called once, the next time the event happens, then removed
+     * @param event The event to listen for
+     * @param listener Called once
+     * @throws {Error} Throws an Error on failure; wrap calls in try/catch to handle it.
+     */
+    once(event: "windowCreated" | "windowDestroyed" | "windowMoved" | "windowFullscreened" | "windowUnfullscreened" | "windowMinimized" | "windowUnminimized" | "windowHidden" | "windowUnhidden" | "windowVisible" | "windowNotVisible" | "windowOnScreen" | "windowNotOnScreen" | "windowInCurrentSpace" | "windowNotInCurrentSpace" | "windowFocused" | "windowUnfocused" | "windowTitleChanged" | "windowAllowed" | "windowRejected" | "hasWindow" | "hasNoWindows" | "windowsChanged", listener: (window: HSWindow | null, appName: string | null, event: string) => void): void;
+
+    /**
+     * Stops calling this filter's listeners, until `resume()`. Its listeners stay registered.
+     * A paused filter doesn't keep itself alive, so keep a reference to one you mean to resume.
+     * @returns This filter
+     */
+    pause(): HSWindowFilter;
+
+    /**
+     * Starts calling this filter's listeners again after `pause()`
+     * @returns This filter
+     */
+    resume(): HSWindowFilter;
+
+    /**
+     * The windows this filter allows that are to the right of a window, nearest first. Only windows on
+     * screen count, so combine this with a `currentSpace` rule (or use
+     * `hs.windowfilter.currentSpaceFilter`) to ignore windows on other Spaces cheaply.
+     * @param options How to choose the windows
+     * @returns The windows, nearest first
+     */
+    windowsToEast(options?: {
+        /** The window to start from. Defaults to the focused window */
+        window?: HSWindow;
+        /** `true` to put windows that can be seen before windows hidden behind others */
+        frontmost?: boolean;
+        /** `true` to only consider windows within 45° of the direction, rather than anywhere on that side of the window */
+        strict?: boolean;
+    }): HSWindow[];
+
+    /**
+     * Focuses the nearest window this filter allows that is to the right of a window
+     * @param options How to choose the windows
+     * @returns `true` if a window was focused, `false` if there was none to focus
+     */
+    focusWindowEast(options?: {
+        /** The window to start from. Defaults to the focused window */
+        window?: HSWindow;
+        /** `true` to put windows that can be seen before windows hidden behind others */
+        frontmost?: boolean;
+        /** `true` to only consider windows within 45° of the direction, rather than anywhere on that side of the window */
+        strict?: boolean;
+    }): boolean;
+
+    /**
+     * The windows this filter allows that are to the left of a window, nearest first. Only windows on
+     * screen count, so combine this with a `currentSpace` rule (or use
+     * `hs.windowfilter.currentSpaceFilter`) to ignore windows on other Spaces cheaply.
+     * @param options How to choose the windows
+     * @returns The windows, nearest first
+     */
+    windowsToWest(options?: {
+        /** The window to start from. Defaults to the focused window */
+        window?: HSWindow;
+        /** `true` to put windows that can be seen before windows hidden behind others */
+        frontmost?: boolean;
+        /** `true` to only consider windows within 45° of the direction, rather than anywhere on that side of the window */
+        strict?: boolean;
+    }): HSWindow[];
+
+    /**
+     * Focuses the nearest window this filter allows that is to the left of a window
+     * @param options How to choose the windows
+     * @returns `true` if a window was focused, `false` if there was none to focus
+     */
+    focusWindowWest(options?: {
+        /** The window to start from. Defaults to the focused window */
+        window?: HSWindow;
+        /** `true` to put windows that can be seen before windows hidden behind others */
+        frontmost?: boolean;
+        /** `true` to only consider windows within 45° of the direction, rather than anywhere on that side of the window */
+        strict?: boolean;
+    }): boolean;
+
+    /**
+     * The windows this filter allows that are above a window, nearest first. Only windows on
+     * screen count, so combine this with a `currentSpace` rule (or use
+     * `hs.windowfilter.currentSpaceFilter`) to ignore windows on other Spaces cheaply.
+     * @param options How to choose the windows
+     * @returns The windows, nearest first
+     */
+    windowsToNorth(options?: {
+        /** The window to start from. Defaults to the focused window */
+        window?: HSWindow;
+        /** `true` to put windows that can be seen before windows hidden behind others */
+        frontmost?: boolean;
+        /** `true` to only consider windows within 45° of the direction, rather than anywhere on that side of the window */
+        strict?: boolean;
+    }): HSWindow[];
+
+    /**
+     * Focuses the nearest window this filter allows that is above a window
+     * @param options How to choose the windows
+     * @returns `true` if a window was focused, `false` if there was none to focus
+     */
+    focusWindowNorth(options?: {
+        /** The window to start from. Defaults to the focused window */
+        window?: HSWindow;
+        /** `true` to put windows that can be seen before windows hidden behind others */
+        frontmost?: boolean;
+        /** `true` to only consider windows within 45° of the direction, rather than anywhere on that side of the window */
+        strict?: boolean;
+    }): boolean;
+
+    /**
+     * The windows this filter allows that are below a window, nearest first. Only windows on
+     * screen count, so combine this with a `currentSpace` rule (or use
+     * `hs.windowfilter.currentSpaceFilter`) to ignore windows on other Spaces cheaply.
+     * @param options How to choose the windows
+     * @returns The windows, nearest first
+     */
+    windowsToSouth(options?: {
+        /** The window to start from. Defaults to the focused window */
+        window?: HSWindow;
+        /** `true` to put windows that can be seen before windows hidden behind others */
+        frontmost?: boolean;
+        /** `true` to only consider windows within 45° of the direction, rather than anywhere on that side of the window */
+        strict?: boolean;
+    }): HSWindow[];
+
+    /**
+     * Focuses the nearest window this filter allows that is below a window
+     * @param options How to choose the windows
+     * @returns `true` if a window was focused, `false` if there was none to focus
+     */
+    focusWindowSouth(options?: {
+        /** The window to start from. Defaults to the focused window */
+        window?: HSWindow;
+        /** `true` to put windows that can be seen before windows hidden behind others */
+        frontmost?: boolean;
+        /** `true` to only consider windows within 45° of the direction, rather than anywhere on that side of the window */
+        strict?: boolean;
+    }): boolean;
+
+    /**
+     * This filter's rules, as an object `hs.windowfilter.create()` and `setRules()` accept, or
+     * `null` for a filter made from a function
+     */
+    readonly rules: any | null;
+
+    /**
+     * How `windows()` sorts windows when not told otherwise: `"focusedLast"` (most recently
+     * focused first, the default), `"focused"`, `"createdLast"` (newest first) or `"created"`.
+     * Windows that existed before Hammerspoon started watching count as older than any created
+     * since, in order of their IDs, and as focused in their order on screen, front to back.
+     */
+    sortOrder: string;
+
+    /**
+     * Whether this filter is paused
+     */
+    readonly isPaused: boolean;
 
 }
 
