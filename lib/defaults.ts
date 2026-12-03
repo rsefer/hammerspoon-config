@@ -17,7 +17,7 @@ export const defaults: Settings = {
 	secondaryMonitorMain: 'Studio Display',
 	secondaryMonitorAlt: 'DELL P2415Q',
 	tertiaryMonitorNames: ['RTKFHD'],
-	terminalAppName: 'Ghostty',
+	terminalAppName: 'Rex',
 	windowGap: 8,
 	deskSetup: 'laptop'
 };

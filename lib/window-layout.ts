@@ -1,6 +1,7 @@
 import { defaults } from './defaults.js';
 import { sizes, type GridSize } from './window-sizes.js';
 import { browsers } from './browsers.js';
+import { terminals } from './terminals.js';
 
 export type ScreenOptions = Record<string, string | number | (string | number)[] | null>;
 export type SizeOptions = Record<string, GridSize>;
@@ -12,6 +13,7 @@ interface WindowLayout {
 }
 
 const browserApps = browsers.flatMap(app => [app.bundleID, app.name]);
+const terminalApps = terminals.flatMap(app => [app.bundleID, app.name]);
 export const windowLayout: WindowLayout[] = [
 	{
 		apps: browserApps.concat([
@@ -27,7 +29,7 @@ export const windowLayout: WindowLayout[] = [
 		sizes: { deskAlt: sizes.thirds.right, desk: sizes.halves.left, laptopWithSide: sizes.thirds.right, laptop: sizes.halves.right }
 	},
 	{
-		apps: ['Code', '1Password'],
+		apps: ['com.t3tools.t3code', 'Code', '1Password'],
 		screens: { deskAlt: defaults.primaryMonitorName, desk: null, laptopWithSide: defaults.tertiaryMonitorNames, laptop: null },
 		sizes: { deskAlt: sizes.full, desk: sizes.halves.right, laptopWithSide: sizes.full, laptop: sizes.full }
 	},
@@ -37,7 +39,7 @@ export const windowLayout: WindowLayout[] = [
 		sizes: { deskAlt: sizes.halves.left, desk: sizes.halves.left, laptopWithSide: sizes.halves.right, laptop: sizes.halves.right }
 	},
 	{
-		apps: ['Photoshop', 'Illustrator', 'XD', 'UltiMaker Cura', 'Fusion 360', 'Inkscape'],
+		apps: ['Doop', 'Figma', 'Photoshop', 'Illustrator', 'XD', 'UltiMaker Cura', 'Fusion 360', 'Inkscape'],
 		screens: { deskAlt: null, desk: null, laptopWithSide: null, laptop: null },
 		sizes: { deskAlt: sizes.full, desk: sizes.full, laptopWithSide: sizes.full, laptop: sizes.full }
 	},
@@ -52,7 +54,7 @@ export const windowLayout: WindowLayout[] = [
 		sizes: { deskAlt: sizes.full, desk: sizes.full, laptopWithSide: sizes.full, laptop: sizes.full }
 	},
 	{
-		apps: ['Terminal', 'iTerm2', 'Ghostty', 'ChatGPT'],
+		apps: terminalApps.concat(['ChatGPT']),
 		screens: { deskAlt: defaults.primaryMonitorName, desk: defaults.primaryMonitorName, laptopWithSide: defaults.primaryMonitorName, laptop: defaults.primaryMonitorName },
 		sizes: { deskAlt: sizes.halves.right, desk: sizes.halves.right, laptopWithSide: sizes.full, laptop: sizes.halves.right }
 	}

@@ -1,6 +1,7 @@
 import { setting, secondaryMonitorNames, deskLabels, ignoreTitles, matchesScreenIdentifier } from './defaults.js';
 import { sizes, gridWidth, gridHeight, type GridSize } from './window-sizes.js';
 import { browsers } from './browsers.js';
+import { isTerminalApp } from './terminals.js';
 import { windowLayout, type ScreenOptions, type SizeOptions } from './window-layout.js';
 import { initAlert } from './alerts.js';
 
@@ -291,7 +292,7 @@ export default class SDCWindows {
 			return;
 		}
 
-		if (['Terminal', 'iTerm2', 'Ghostty'].includes(app.name ?? '')) {
+		if (isTerminalApp(app)) {
 			if (window.title?.includes('⌥⌘1')) {
 				const layout = this.layoutForApp(app);
 				if (layout) this.placeWindow(window, this.chooseScreen(layout.screens), this.chooseSize(layout.sizes));
@@ -330,7 +331,7 @@ export default class SDCWindows {
 		if (!element) return;
 
 		const notifications = [hs.ax.notificationTypes.windowCreated];
-		const isTerminal = ['Terminal', 'iTerm2', 'Ghostty'].includes(app.name ?? '');
+		const isTerminal = isTerminalApp(app);
 		if (isTerminal) notifications.push(hs.ax.notificationTypes.windowMoved);
 		const listener = (notification: string, windowElement: HSAXElement) => {
 			if (notification === hs.ax.notificationTypes.windowCreated) {
