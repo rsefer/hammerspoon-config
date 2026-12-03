@@ -325,7 +325,7 @@ export default class SDCWindows {
 		if (size) this.placeWindow(window, window.screen, size);
 	}
 
-	watchApp(app: HSApplication | null) {
+	watchApp(app: HSApplication | null, retries = 2) {
 		if (!app || this.watchedApps.has(app.pid) || !this.layoutForApp(app)) return;
 		const element = app.axElement();
 		if (!element) return;
@@ -345,6 +345,13 @@ export default class SDCWindows {
 			hs.ax.on(element, notifications, listener);
 			this.watchedApps.set(app.pid, { element, notifications, listener });
 		} catch (error) {
+			// Apps that are still launching (or briefly unresponsive) fail with kAXErrorCannotComplete; try again shortly.
+			if (retries > 0) {
+				hs.timer.doAfter(2, () => {
+					if (app.isRunning) this.watchApp(app, retries - 1);
+				});
+				return;
+			}
 			console.warn(`[SDCWindows] Could not watch ${app.name}: ${error instanceof Error ? error.message : String(error)}`);
 		}
 	}
