@@ -51,6 +51,16 @@ npm run docs:typescript -- VERSION
 
 See the [Hammerspoon TypeScript guide](https://www.hammerspoon.org/2/main/js/typescript-guide.html).
 
+## Wake and lock
+
+After wake or unlock, layouts are re-applied once displays have settled (3 s
+debounce, no alert). While the screen is locked, the default output device is
+muted and restored on unlock, but only if it wasn't already muted. Disable the
+muting from the Hammerspoon 2 console:
+```
+hs.userdefaults.set("muteOnLock", false)
+```
+
 ## Permissions
 
 The JavaScript config targets Hammerspoon 2. Desk mode is detected at startup

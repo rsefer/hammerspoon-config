@@ -1,6 +1,7 @@
 import SDCWindows from './lib/SDCWindows.js';
 import { defaults, deskLabels, detectDeskSetup, setting } from './lib/defaults.js';
 import { initAlert } from './lib/alerts.js';
+import { startPowerEvents } from './lib/power-events.js';
 
 hs.ipc.start();
 
@@ -29,6 +30,8 @@ hs.screen.on('change', () => {
 	else sdcWindows.setDeskSetup(deskSetup);
 });
 hs.userdefaults.on('deskSetup', value => sdcWindows.setDeskSetup(value));
+// Re-apply layouts after wake/unlock (display changes are handled above); mute output while locked.
+startPowerEvents(() => sdcWindows.resetAllApps(false));
 
 const deskSetup = setting('deskSetup') as keyof typeof deskLabels;
 initAlert(`Configuration loaded: ${deskLabels[deskSetup] || deskLabels.laptop}`, { font: HSFont.body() });
