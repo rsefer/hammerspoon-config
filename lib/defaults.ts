@@ -7,6 +7,7 @@ interface Settings {
 	terminalAppName: string;
 	windowGap: number;
 	deskSetup: string;
+	muteOnLock: boolean;
 	innerGap?: number;
 	outerGap?: number;
 }
@@ -19,7 +20,8 @@ export const defaults: Settings = {
 	tertiaryMonitorNames: ['RTKFHD'],
 	terminalAppName: 'Rex',
 	windowGap: 8,
-	deskSetup: 'laptop'
+	deskSetup: 'laptop',
+	muteOnLock: true
 };
 
 export const secondaryMonitorNames = [defaults.secondaryMonitorMain, defaults.secondaryMonitorAlt];
