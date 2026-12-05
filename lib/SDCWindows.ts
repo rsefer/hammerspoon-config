@@ -1,8 +1,6 @@
-import { setting, secondaryMonitorNames, deskLabels, ignoreTitles, matchesScreenIdentifier, applyMonitors, detectDeskSetup, type Monitors } from './defaults.js';
+import { setting, secondaryMonitorNames, deskLabels, matchesScreenIdentifier, applyMonitors, detectDeskSetup, type Monitors } from './defaults.js';
 import { sizes, gridWidth, gridHeight, type GridSize } from './window-sizes.js';
-import { browsers } from './browsers.js';
-import { isTerminalApp } from './terminals.js';
-import { loadLayoutFileSafely, type LayoutFile, type ScreenOptions, type SizeOptions, type WindowLayout } from './window-layout.js';
+import { loadLayoutFileSafely, type AppInfo, type Browser, type LayoutFile, type ScreenOptions, type SizeOptions, type WindowLayout } from './window-layout.js';
 import { initAlert } from './alerts.js';
 
 export default class SDCWindows {
@@ -27,6 +25,9 @@ export default class SDCWindows {
 	deskSetupAlert: HSUIAlert | null;
 	windowLayout: WindowLayout[];
 	monitors: Monitors | null;
+	browsers: Browser[];
+	terminals: AppInfo[];
+	ignoreTitles: string[];
 
 	constructor(layoutFile: LayoutFile | null = loadLayoutFileSafely()) {
 		this.currentDeskSetup = setting('deskSetup');
@@ -49,6 +50,9 @@ export default class SDCWindows {
 		this.deskSetupAlert = null;
 		this.windowLayout = [];
 		this.monitors = null;
+		this.browsers = [];
+		this.terminals = [];
+		this.ignoreTitles = [];
 		if (layoutFile) this.applyLayoutFile(layoutFile);
 	}
 
@@ -56,6 +60,13 @@ export default class SDCWindows {
 		applyMonitors(layoutFile.monitors);
 		this.monitors = layoutFile.monitors;
 		this.windowLayout = layoutFile.windowLayout;
+		this.browsers = layoutFile.browsers;
+		this.terminals = layoutFile.terminals;
+		this.ignoreTitles = layoutFile.ignoreTitles;
+	}
+
+	isTerminalApp(app: { name?: string | null; bundleID?: string | null }) {
+		return this.terminals.some(item => item.name === app.name || item.bundleID === app.bundleID);
 	}
 
 	// Keeps the previous layouts and monitors when the file can't be read or is invalid, so a bad edit never clears them.
@@ -306,7 +317,7 @@ export default class SDCWindows {
 
 	appMove(app: HSApplication | null, screen: HSScreen | null, size: GridSize) {
 		if (!app || !app.name || !app.isRunning) return;
-		if (ignoreTitles.includes(app.name)) return;
+		if (this.ignoreTitles.includes(app.name)) return;
 		app.allWindows.forEach(window => {
 			if (!window.isFullscreen) this.placeWindow(window, screen, size);
 		});
@@ -316,9 +327,9 @@ export default class SDCWindows {
 		if (!app || !app.isRunning) return;
 		const title = element && element.title;
 		const window = app.allWindows.find(candidate => candidate.title === title) || app.mainWindow;
-		if (!window || ignoreTitles.includes(window.title ?? '')) return;
+		if (!window || this.ignoreTitles.includes(window.title ?? '')) return;
 
-		const browser = browsers.find(item => item.name === app.name || item.bundleID === app.bundleID);
+		const browser = this.browsers.find(item => item.name === app.name || item.bundleID === app.bundleID);
 		if (browser) {
 			if (browser.ignoreWindowTitles && browser.ignoreWindowTitles.includes(window.title ?? '')) return;
 			const layout = this.layoutForApp(app);
@@ -340,7 +351,7 @@ export default class SDCWindows {
 			return;
 		}
 
-		if (isTerminalApp(app)) {
+		if (this.isTerminalApp(app)) {
 			if (window.title?.includes('⌥⌘1')) {
 				const layout = this.layoutForApp(app);
 				if (layout) this.placeWindow(window, this.chooseScreen(layout.screens), this.chooseSize(layout.sizes));
@@ -379,7 +390,7 @@ export default class SDCWindows {
 		if (!element) return;
 
 		const notifications = [hs.ax.notificationTypes.windowCreated];
-		const isTerminal = isTerminalApp(app);
+		const isTerminal = this.isTerminalApp(app);
 		if (isTerminal) notifications.push(hs.ax.notificationTypes.windowMoved);
 		const listener = (notification: string, windowElement: HSAXElement) => {
 			if (notification === hs.ax.notificationTypes.windowCreated) {

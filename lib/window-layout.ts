@@ -1,7 +1,5 @@
 import { overridable, setting, type Monitors } from './defaults.js';
 import { sizes, type GridSize } from './window-sizes.js';
-import { browsers } from './browsers.js';
-import { terminals } from './terminals.js';
 
 export type ScreenOptions = Record<string, string | number | (string | number)[] | null>;
 export type SizeOptions = Record<string, GridSize>;
@@ -12,18 +10,25 @@ export interface WindowLayout {
 	sizes: SizeOptions;
 }
 
+export interface AppInfo {
+	name: string;
+	bundleID: string;
+}
+
+export interface Browser extends AppInfo {
+	ignoreWindowTitles?: string[];
+}
+
 export interface LayoutFile {
 	monitors: Monitors;
+	browsers: Browser[];
+	terminals: AppInfo[];
+	ignoreTitles: string[];
 	windowLayout: WindowLayout[];
 }
 
 const monitorKeys = ['primaryMonitorName', 'secondaryMonitorMain', 'secondaryMonitorAlt', 'tertiaryMonitorNames'] as const;
 type MonitorKey = typeof monitorKeys[number];
-
-const appGroups: Record<string, string[]> = {
-	browsers: browsers.flatMap(app => [app.bundleID, app.name]),
-	terminals: terminals.flatMap(app => [app.bundleID, app.name])
-};
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -45,14 +50,34 @@ function parseMonitors(value: unknown): Monitors {
 	return value as Monitors;
 }
 
-function resolveApps(value: unknown, where: string): string[] {
+function isStringArray(value: unknown): value is string[] {
+	return Array.isArray(value) && value.every(item => typeof item === 'string');
+}
+
+function parseApps(value: unknown, key: string, allowIgnoredTitles: boolean): Browser[] {
+	if (!Array.isArray(value)) throw new Error(`missing "${key}" array`);
+	return value.map((entry: unknown, index) => {
+		const where = `${key}[${index}]`;
+		if (!isRecord(entry) || typeof entry.name !== 'string' || typeof entry.bundleID !== 'string') {
+			throw new Error(`${where} must have a string name and bundleID`);
+		}
+		const app: Browser = { name: entry.name, bundleID: entry.bundleID };
+		if (allowIgnoredTitles && entry.ignoreWindowTitles !== undefined) {
+			if (!isStringArray(entry.ignoreWindowTitles)) throw new Error(`${where}.ignoreWindowTitles must be an array of strings`);
+			app.ignoreWindowTitles = entry.ignoreWindowTitles;
+		}
+		return app;
+	});
+}
+
+function resolveApps(value: unknown, appGroups: Record<string, AppInfo[]>, where: string): string[] {
 	if (!Array.isArray(value)) throw new Error(`${where}.apps must be an array`);
 	return value.flatMap((entry: unknown) => {
 		if (typeof entry !== 'string') throw new Error(`${where}.apps entries must be strings`);
 		if (!entry.startsWith('$')) return [entry];
 		const group = appGroups[entry.slice(1)];
 		if (!group) throw new Error(`${where}.apps references unknown group ${entry}`);
-		return group;
+		return group.flatMap(app => [app.bundleID, app.name]);
 	});
 }
 
@@ -109,16 +134,19 @@ export function parseLayoutFile(json: string): LayoutFile {
 	const data: unknown = JSON.parse(json);
 	if (!isRecord(data) || !Array.isArray(data.appGroups)) throw new Error('missing "appGroups" array');
 	const monitors = parseMonitors(data.monitors);
+	const browsers = parseApps(data.browsers, 'browsers', true);
+	const terminals = parseApps(data.terminals, 'terminals', false);
+	if (!isStringArray(data.ignoreTitles)) throw new Error('missing "ignoreTitles" array of strings');
 	const windowLayout = data.appGroups.map((group: unknown, index): WindowLayout => {
 		const where = `appGroups[${index}]`;
 		if (!isRecord(group)) throw new Error(`${where} must be an object`);
 		return {
-			apps: resolveApps(group.apps, where),
+			apps: resolveApps(group.apps, { browsers, terminals }, where),
 			screens: resolveScreens(group.screens, monitors, where),
 			sizes: resolveSizes(group.sizes, where)
 		};
 	});
-	return { monitors, windowLayout };
+	return { monitors, browsers, terminals, ignoreTitles: data.ignoreTitles, windowLayout };
 }
 
 // The layouts file lives outside this repo; override its path with the `layoutsPath` user default.

@@ -16,6 +16,12 @@ const testMonitors = {
 	tertiaryMonitorNames: ['RTKFHD']
 };
 
+const testLists = {
+	browsers: [{ name: 'Safari', bundleID: 'com.apple.Safari', ignoreWindowTitles: ['Updating'] }],
+	terminals: [{ name: 'Terminal', bundleID: 'com.apple.Terminal' }],
+	ignoreTitles: ['MenuBarCover']
+};
+
 function fixture(rejections = 1) {
 	const source = { id: 1, frame: { x: 0, y: 0, w: 1280, h: 800 }, fullFrame: { x: 0, y: 0, w: 1280, h: 800 } };
 	const destination = { id: 2, frame: { x: 1280, y: 0, w: 2560, h: 1440 }, fullFrame: { x: 1280, y: 0, w: 2560, h: 1440 } };
@@ -318,13 +324,14 @@ test('layout JSON resolves groups, monitor settings and size presets', () => {
 	fixture(0);
 	const { monitors, windowLayout: [layout] } = parseLayoutFile(JSON.stringify({
 		monitors: testMonitors,
+		...testLists,
 		appGroups: [{
 			apps: ['$terminals', 'Code'],
 			screens: { desk: '$secondaryMonitorAlt', laptop: null, side: '$tertiaryMonitorNames' },
 			sizes: { desk: 'thirds.left2', laptop: [0, 0, 50, 60] }
 		}]
 	}));
-	assert.ok(layout.apps.includes('com.apple.Terminal') && layout.apps.includes('Code'));
+	assert.deepEqual(layout.apps, ['com.apple.Terminal', 'Terminal', 'Code']);
 	assert.deepEqual(monitors, testMonitors);
 	assert.deepEqual(layout.screens, { desk: 'DELL P2415Q', laptop: null, side: ['RTKFHD'] });
 	assert.deepEqual(layout.sizes.desk, sizes.thirds.left2);
@@ -333,7 +340,8 @@ test('layout JSON resolves groups, monitor settings and size presets', () => {
 
 test('layout JSON rejects unknown groups, settings and size presets', () => {
 	fixture(0);
-	const parse = group => parseLayoutFile(JSON.stringify({ monitors: testMonitors, appGroups: [{ apps: [], screens: {}, sizes: {}, ...group }] }));
+	const parse = group => parseLayoutFile(JSON.stringify({ monitors: testMonitors,
+		...testLists, appGroups: [{ apps: [], screens: {}, sizes: {}, ...group }] }));
 	assert.throws(() => parse({ apps: ['$nope'] }), /unknown group/);
 	assert.throws(() => parse({ screens: { desk: '$nope' } }), /unknown monitor/);
 	assert.throws(() => parse({ sizes: { desk: 'halves.nope' } }), /unknown size preset/);
@@ -370,6 +378,7 @@ test('editing the layouts file reloads layouts and re-applies them; bad edits ke
 
 		globalThis.hs.fs.read = () => JSON.stringify({
 			monitors: state.manager.monitors,
+			...testLists,
 			appGroups: [{ apps: ['Code'], screens: { laptop: null }, sizes: { laptop: 'halves.left' } }]
 		});
 		state.layoutsChanged(['/home/test/dotfiles/config/layouts.json']);
@@ -389,7 +398,7 @@ test('editing the layouts file reloads layouts and re-applies them; bad edits ke
 
 test('layout JSON requires valid monitors', () => {
 	fixture(0);
-	const parse = monitors => parseLayoutFile(JSON.stringify({ monitors, appGroups: [] }));
+	const parse = monitors => parseLayoutFile(JSON.stringify({ monitors, ...testLists, appGroups: [] }));
 	assert.throws(() => parseLayoutFile(JSON.stringify({ appGroups: [] })), /monitors/);
 	assert.throws(() => parse({ ...testMonitors, primaryMonitorName: 5 }), /primaryMonitorName must be a string/);
 	assert.throws(() => parse({ ...testMonitors, tertiaryMonitorNames: 'RTKFHD' }), /tertiaryMonitorNames/);
@@ -422,6 +431,7 @@ test('changing monitors in the layouts file re-detects the desk setup', () => {
 		assert.equal(state.manager.currentDeskSetup, 'laptop');
 		globalThis.hs.fs.read = () => JSON.stringify({
 			monitors: { ...testMonitors, secondaryMonitorMain: 'New Display' },
+			...testLists,
 			appGroups: []
 		});
 		state.layoutsChanged(['/home/test/dotfiles/config/layouts.json']);
@@ -431,4 +441,29 @@ test('changing monitors in the layouts file re-detects the desk setup', () => {
 	}
 	assert.equal(state.manager.currentDeskSetup, 'desk');
 	assert.equal(defaults.deskSetup, 'desk');
+});
+
+test('layout JSON requires valid browser, terminal and ignored-title lists', () => {
+	fixture(0);
+	const parse = lists => parseLayoutFile(JSON.stringify({ monitors: testMonitors, ...testLists, ...lists, appGroups: [] }));
+	assert.deepEqual(parse({}).browsers, testLists.browsers);
+	assert.throws(() => parse({ browsers: undefined }), /"browsers"/);
+	assert.throws(() => parse({ terminals: [{ name: 'Rex' }] }), /terminals\[0\]/);
+	assert.throws(() => parse({ browsers: [{ name: 'A', bundleID: 'a', ignoreWindowTitles: 'x' }] }), /ignoreWindowTitles/);
+	assert.throws(() => parse({ ignoreTitles: 'MenuBarCover' }), /ignoreTitles/);
+});
+
+test('browser, terminal and ignored-title lists come from the layouts file', () => {
+	const state = fixture(0);
+	const manager = state.manager;
+	assert.ok(manager.isTerminalApp({ name: 'Rex' }));
+	assert.ok(manager.isTerminalApp({ bundleID: 'com.mitchellh.ghostty' }));
+	assert.ok(!manager.isTerminalApp({ name: 'Safari' }));
+	assert.deepEqual(manager.ignoreTitles, ['MenuBarCover']);
+	assert.deepEqual(manager.browsers.find(browser => browser.name === 'Orion').ignoreWindowTitles, ['Untitled', 'Completions']);
+	const [, secondaryScreen] = state.screens;
+	const window = { title: 'Updating Vivaldi', frame: { x: 0, y: 0, w: 100, h: 100 }, screen: secondaryScreen };
+	const app = { name: 'Vivaldi', bundleID: 'com.vivaldi.Vivaldi', isRunning: true, allWindows: [window], mainWindow: window };
+	manager.processCreatedWindow(app, { title: window.title });
+	assert.deepEqual(window.frame, { x: 0, y: 0, w: 100, h: 100 });
 });

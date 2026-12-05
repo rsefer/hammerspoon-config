@@ -42,7 +42,6 @@ export const deskLabels: Record<string, string> = {
 	laptopWithSide: 'Laptop with Side Monitor',
 	laptop: 'Laptop'
 };
-export const ignoreTitles = ['MenuBarCover'];
 
 export function matchesScreenIdentifier(screen: HSScreen, identifier: string | number): boolean {
 	return screen.name === identifier || screen.id === identifier || screen.uuid === identifier;

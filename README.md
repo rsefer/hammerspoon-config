@@ -56,7 +56,7 @@ See the [Hammerspoon TypeScript guide](https://www.hammerspoon.org/2/main/js/typ
 Per-app screens and sizes live in `~/dotfiles/config/layouts.json` (override the
 path with `hs.userdefaults.set("layoutsPath", ...)`). Saving the file reloads it
 and re-applies the layouts to all running apps, with no Hammerspoon reload needed.
-An invalid edit logs an error and keeps the previous layouts. The `monitors` block names the displays used to detect the desk setup and to
+An invalid edit logs an error and keeps the previous layouts. The top-level `ignoreTitles` lists window titles that are never moved. The `monitors` block names the displays used to detect the desk setup and to
 place windows; a user default with the same key (for example
 `hs.userdefaults.set("primaryMonitorName", ...)`) overrides it. Changing it
 re-detects the desk setup. Each entry in `appGroups` has
@@ -64,7 +64,8 @@ re-detects the desk setup. Each entry in `appGroups` has
 `laptopWithSide`, `laptop`):
 
 - `apps`: app names or bundle IDs; `"$browsers"` and `"$terminals"` expand to the
-  lists in `lib/browsers.ts` and `lib/terminals.ts`.
+  file's top-level `browsers` and `terminals` lists (`name`, `bundleID`, and for
+  browsers an optional `ignoreWindowTitles` of windows to leave alone).
 - `screens`: `null` (primary/secondary default), a monitor name, ID or UUID, or a
   `"$primaryMonitorName"`, `"$secondaryMonitorMain"`, `"$secondaryMonitorAlt"` or
   `"$tertiaryMonitorNames"` reference to the file's `monitors` block.
