@@ -51,6 +51,25 @@ npm run docs:typescript -- VERSION
 
 See the [Hammerspoon TypeScript guide](https://www.hammerspoon.org/2/main/js/typescript-guide.html).
 
+## Window layouts
+
+Per-app screens and sizes live in `~/dotfiles/config/layouts.json` (override the
+path with `hs.userdefaults.set("layoutsPath", ...)`). Saving the file reloads it
+and re-applies the layouts to all running apps, with no Hammerspoon reload needed.
+An invalid edit logs an error and keeps the previous layouts. Each entry in `appGroups` has
+`apps`, plus `screens` and `sizes` keyed by desk setup (`deskAlt`, `desk`,
+`laptopWithSide`, `laptop`):
+
+- `apps`: app names or bundle IDs; `"$browsers"` and `"$terminals"` expand to the
+  lists in `lib/browsers.ts` and `lib/terminals.ts`.
+- `screens`: `null` (primary/secondary default), a monitor name, ID or UUID, or a
+  `"$primaryMonitorName"`, `"$secondaryMonitorMain"`, `"$secondaryMonitorAlt"` or
+  `"$tertiaryMonitorNames"` reference to the settings in `lib/defaults.ts`.
+- `sizes`: a preset from `lib/window-sizes.ts` (`"full"`, `"halves.left"`,
+  `"thirds.right"`, ...) or a literal `[x, y, width, height]` on the 100×60 grid.
+
+If the file is missing or invalid at startup, an error is logged and no layouts are applied.
+
 ## Wake and lock
 
 After wake or unlock, layouts are re-applied once displays have settled (3 s

@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 const require = createRequire(import.meta.url);
 const { default: SDCWindows } = require('../compiled/lib/SDCWindows.js');
 const { detectDeskSetup } = require('../compiled/lib/defaults.js');
 const { sizes } = require('../compiled/lib/window-sizes.js');
-const { windowLayout } = require('../compiled/lib/window-layout.js');
+const { parseWindowLayout } = require('../compiled/lib/window-layout.js');
 
 function fixture(rejections = 1) {
 	const source = { id: 1, frame: { x: 0, y: 0, w: 1280, h: 800 }, fullFrame: { x: 0, y: 0, w: 1280, h: 800 } };
@@ -20,6 +21,7 @@ function fixture(rejections = 1) {
 	};
 	globalThis.hs = {
 		userdefaults: { get: () => null },
+		fs: { read: () => readFileSync(new URL('../../../config/layouts.json', import.meta.url), 'utf8') },
 		screen: { all: () => screens, primary: () => screens[0] },
 		timer: {
 			doAfter(delay, callback) {
@@ -71,7 +73,7 @@ test('apps target the RTKFHD display by name in laptop-with-side setup', () => {
 	const state = fixture(0);
 	state.screens[1].name = 'RTKFHD';
 	globalThis.hs.userdefaults.get = key => key === 'deskSetup' ? 'laptopWithSide' : null;
-	const codeLayout = windowLayout.find(layout => layout.apps.includes('Code'));
+	const codeLayout = state.manager.windowLayout.find(layout => layout.apps.includes('Code'));
 	assert.equal(state.manager.chooseScreen(codeLayout.screens), state.screens[1]);
 });
 
@@ -207,15 +209,24 @@ function gapFixture() {
 	const state = fixture(0);
 	const tasks = [];
 	let callback;
+	let layoutsCallback;
+	let layoutsDestroyed = false;
 	let destroyed = false;
 	const watcher = {
 		setCallback(fn) { callback = fn; return this; },
 		start() { return this; },
 		destroy() { destroyed = true; }
 	};
+	const layoutsWatcher = {
+		setCallback(fn) { layoutsCallback = fn; return this; },
+		start() { return this; },
+		destroy() { layoutsDestroyed = true; }
+	};
 	globalThis.hs.fs = {
 		homeDirectory: () => '/home/test',
+		read: globalThis.hs.fs.read,
 		createPathWatcher(path) {
+			if (path === '~/dotfiles/config') return layoutsWatcher;
 			assert.equal(path, '/home/test/Library/Application Support');
 			return watcher;
 		}
@@ -243,7 +254,9 @@ function gapFixture() {
 	return {
 		...state, tasks,
 		changed(paths, flags = paths.map(() => [])) { callback(paths, flags); },
-		destroyed: () => destroyed
+		layoutsChanged(paths, flags = paths.map(() => [])) { layoutsCallback(paths, flags); },
+		destroyed: () => destroyed,
+		layoutsDestroyed: () => layoutsDestroyed
 	};
 }
 
@@ -292,4 +305,74 @@ test('stopping cancels queued gap refreshes and ignores stale completions', () =
 	state.tasks[0].finish({ innerGap: 20, outerGap: 20 });
 	assert.equal(state.tasks.length, 1);
 	assert.deepEqual(state.manager.raycastGaps, { innerGap: 8, outerGap: 8 });
+});
+
+test('layout JSON resolves groups, monitor settings and size presets', () => {
+	fixture(0);
+	const [layout] = parseWindowLayout(JSON.stringify({
+		appGroups: [{
+			apps: ['$terminals', 'Code'],
+			screens: { desk: '$secondaryMonitorAlt', laptop: null, side: '$tertiaryMonitorNames' },
+			sizes: { desk: 'thirds.left2', laptop: [0, 0, 50, 60] }
+		}]
+	}));
+	assert.ok(layout.apps.includes('com.apple.Terminal') && layout.apps.includes('Code'));
+	assert.deepEqual(layout.screens, { desk: 'DELL P2415Q', laptop: null, side: ['RTKFHD'] });
+	assert.deepEqual(layout.sizes.desk, sizes.thirds.left2);
+	assert.deepEqual(layout.sizes.laptop, [0, 0, 50, 60]);
+});
+
+test('layout JSON rejects unknown groups, settings and size presets', () => {
+	fixture(0);
+	const parse = group => parseWindowLayout(JSON.stringify({ appGroups: [{ apps: [], screens: {}, sizes: {}, ...group }] }));
+	assert.throws(() => parse({ apps: ['$nope'] }), /unknown group/);
+	assert.throws(() => parse({ screens: { desk: '$nope' } }), /unknown setting/);
+	assert.throws(() => parse({ sizes: { desk: 'halves.nope' } }), /unknown size preset/);
+	assert.throws(() => parse({ sizes: { desk: [0, 0] } }), /\[x, y, width, height\]/);
+});
+
+test('a missing layouts file leaves the manager with no layouts instead of throwing', () => {
+	const state = fixture(0);
+	globalThis.hs.fs.read = () => null;
+	const errors = [];
+	const original = console.error;
+	console.error = message => errors.push(message);
+	try {
+		assert.deepEqual(new SDCWindows().windowLayout, []);
+	} finally {
+		console.error = original;
+	}
+	assert.match(errors[0], /Could not load window layouts/);
+	assert.ok(state.manager.windowLayout.length > 0);
+});
+
+test('editing the layouts file reloads layouts and re-applies them; bad edits keep the old ones', () => {
+	const state = gapFixture();
+	const app = { pid: 10, name: 'Code', bundleID: 'com.microsoft.VSCode', isRunning: true, allWindows: [state.window] };
+	globalThis.hs.application.matchingName = name => name === 'Code' ? app : null;
+	const original = state.manager.windowLayout;
+	const log = console.log;
+	const error = console.error;
+	console.log = () => {};
+	console.error = () => {};
+	try {
+		state.layoutsChanged(['/home/test/dotfiles/config/other.json']);
+		assert.equal(state.manager.windowLayout, original);
+
+		globalThis.hs.fs.read = () => JSON.stringify({
+			appGroups: [{ apps: ['Code'], screens: { laptop: null }, sizes: { laptop: 'halves.left' } }]
+		});
+		state.layoutsChanged(['/home/test/dotfiles/config/layouts.json']);
+		assert.equal(state.manager.windowLayout.length, 1);
+		assert.equal(state.writes(), 1);
+
+		globalThis.hs.fs.read = () => '{ not json';
+		state.layoutsChanged(['/home/test/dotfiles/config/layouts.json']);
+		assert.equal(state.manager.windowLayout.length, 1);
+	} finally {
+		console.log = log;
+		console.error = error;
+	}
+	state.manager.stop();
+	assert.equal(state.layoutsDestroyed(), true);
 });

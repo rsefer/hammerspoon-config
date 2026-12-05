@@ -8,6 +8,7 @@ interface Settings {
 	windowGap: number;
 	deskSetup: string;
 	muteOnLock: boolean;
+	layoutsPath: string;
 	innerGap?: number;
 	outerGap?: number;
 }
@@ -21,7 +22,8 @@ export const defaults: Settings = {
 	terminalAppName: 'Rex',
 	windowGap: 8,
 	deskSetup: 'laptop',
-	muteOnLock: true
+	muteOnLock: true,
+	layoutsPath: '~/dotfiles/config/layouts.json'
 };
 
 export const secondaryMonitorNames = [defaults.secondaryMonitorMain, defaults.secondaryMonitorAlt];

@@ -2,7 +2,7 @@ import { setting, secondaryMonitorNames, deskLabels, ignoreTitles, matchesScreen
 import { sizes, gridWidth, gridHeight, type GridSize } from './window-sizes.js';
 import { browsers } from './browsers.js';
 import { isTerminalApp } from './terminals.js';
-import { windowLayout, type ScreenOptions, type SizeOptions } from './window-layout.js';
+import { loadWindowLayout, type ScreenOptions, type SizeOptions, type WindowLayout } from './window-layout.js';
 import { initAlert } from './alerts.js';
 
 export default class SDCWindows {
@@ -21,9 +21,11 @@ export default class SDCWindows {
 	gapRefreshGeneration: number;
 	gapRefreshTask: HSTask | null;
 	gapWatcher: HSPathWatcher | null;
+	layoutsWatcher: HSPathWatcher | null;
 	lastGapRefreshError: string | null;
 	pendingPlacements: Map<string, HSTimer>;
 	deskSetupAlert: HSUIAlert | null;
+	windowLayout: WindowLayout[];
 
 	constructor() {
 		this.currentDeskSetup = setting('deskSetup');
@@ -40,14 +42,51 @@ export default class SDCWindows {
 		this.gapRefreshGeneration = 0;
 		this.gapRefreshTask = null;
 		this.gapWatcher = null;
+		this.layoutsWatcher = null;
 		this.lastGapRefreshError = null;
 		this.pendingPlacements = new Map();
 		this.deskSetupAlert = null;
+		this.windowLayout = [];
+		this.reloadLayouts();
+	}
+
+	// Keeps the previous layouts when the file can't be read or is invalid, so a bad edit never clears them.
+	reloadLayouts() {
+		try {
+			this.windowLayout = loadWindowLayout();
+			return true;
+		} catch (error) {
+			console.error(`[SDCWindows] Could not load window layouts: ${error instanceof Error ? error.message : String(error)}`);
+			return false;
+		}
+	}
+
+	// Watches the layouts file's directory, since editors often replace the file rather than modify it.
+	watchLayouts() {
+		const path = setting('layoutsPath');
+		const separator = path.lastIndexOf('/');
+		const directory = separator > 0 ? path.slice(0, separator) : '.';
+		const fileName = path.slice(separator + 1);
+		try {
+			this.layoutsWatcher = hs.fs.createPathWatcher(directory);
+			this.layoutsWatcher.setCallback((paths, flags) => {
+				const relevant = paths.some((changed, index) =>
+					changed.slice(changed.lastIndexOf('/') + 1) === fileName ||
+					flags[index]?.some(flag => ['mustScanSubDirs', 'userDropped', 'kernelDropped', 'rootChanged'].includes(flag))
+				);
+				if (!relevant || !this.reloadLayouts()) return;
+				console.log('[SDCWindows] Reloaded window layouts');
+				hs.application.runningApplications().forEach(app => this.watchApp(app));
+				this.resetAllApps(false);
+			}).start();
+		} catch (error) {
+			console.warn(`[SDCWindows] Could not watch ${path}: ${error instanceof Error ? error.message : String(error)}`);
+		}
 	}
 
 	layoutForApp(app: HSApplication | null) {
 		if (!app) return null;
-		return windowLayout.find(layout => layout.apps.some(name => name === app.name || name === app.bundleID)) || null;
+		return this.windowLayout.find(layout => layout.apps.some(name => name === app.name || name === app.bundleID)) || null;
 	}
 
 	chooseScreen(options?: ScreenOptions | null) {
@@ -371,7 +410,7 @@ export default class SDCWindows {
 			this.deskSetupAlert = initAlert(`Desk Setup: ${deskLabels[deskSetup] || deskSetup}`, { font: HSFont.body() });
 		}
 		const placements = new Map<number, { app: HSApplication; screen: HSScreen | null; size: GridSize }>();
-		windowLayout.forEach(layout => {
+		this.windowLayout.forEach(layout => {
 			const screen = this.chooseScreen(layout.screens);
 			const size = this.chooseSize(layout.sizes);
 			layout.apps.forEach(name => {
@@ -412,6 +451,7 @@ export default class SDCWindows {
 			console.warn(`[SDCWindows] Could not watch Raycast snapshots: ${error instanceof Error ? error.message : String(error)}`);
 		}
 		this.refreshRaycastGaps();
+		this.watchLayouts();
 		this.appListener = app => this.watchApp(app);
 		this.appTerminateListener = app => this.unwatchApp(app);
 		hs.application.on('didLaunch', this.appListener);
@@ -427,8 +467,10 @@ export default class SDCWindows {
 		for (const timer of this.pendingPlacements.values()) timer.stop();
 		this.pendingPlacements.clear();
 		if (this.gapWatcher) this.gapWatcher.destroy();
+		if (this.layoutsWatcher) this.layoutsWatcher.destroy();
 		if (this.gapRefreshTask) this.gapRefreshTask.terminate();
 		this.gapWatcher = null;
+		this.layoutsWatcher = null;
 		this.gapRefreshTask = null;
 		this.gapRefreshPending = false;
 		this.gapRefreshQueued = false;
