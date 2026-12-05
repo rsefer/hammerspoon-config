@@ -15,10 +15,11 @@ interface Settings {
 
 export const defaults: Settings = {
 	hotkeyCombo: ['cmd', 'alt', 'ctrl'],
-	primaryMonitorName: '37D8832A-2D66-02CA-B9F7-8F30A301B230',
-	secondaryMonitorMain: 'Studio Display',
-	secondaryMonitorAlt: 'DELL P2415Q',
-	tertiaryMonitorNames: ['RTKFHD'],
+	// Monitor identifiers come from the `monitors` block of the layouts file (see applyMonitors).
+	primaryMonitorName: '',
+	secondaryMonitorMain: '',
+	secondaryMonitorAlt: '',
+	tertiaryMonitorNames: [],
 	terminalAppName: 'Rex',
 	windowGap: 8,
 	deskSetup: 'laptop',
@@ -26,7 +27,15 @@ export const defaults: Settings = {
 	layoutsPath: '~/dotfiles/config/layouts.json'
 };
 
-export const secondaryMonitorNames = [defaults.secondaryMonitorMain, defaults.secondaryMonitorAlt];
+export type Monitors = Pick<Settings, 'primaryMonitorName' | 'secondaryMonitorMain' | 'secondaryMonitorAlt' | 'tertiaryMonitorNames'>;
+
+export function applyMonitors(monitors: Monitors) {
+	Object.assign(defaults, monitors);
+}
+
+export function secondaryMonitorNames() {
+	return [setting('secondaryMonitorMain'), setting('secondaryMonitorAlt')];
+}
 export const deskLabels: Record<string, string> = {
 	desk: 'Desk',
 	deskAlt: 'Desk (DELL)',
@@ -47,7 +56,12 @@ export function detectDeskSetup(screens = hs.screen.all()): string {
 	return hasSideMonitor || screens.length > 1 ? 'laptopWithSide' : 'laptop';
 }
 
-export function setting<Key extends keyof Settings>(key: Key): Settings[Key] {
+// A user default overrides the given fallback.
+export function overridable<Key extends keyof Settings>(key: Key, fallback: Settings[Key]): Settings[Key] {
 	const value = hs.userdefaults.get(key) as Settings[Key] | null | undefined;
-	return value ?? defaults[key];
+	return value ?? fallback;
+}
+
+export function setting<Key extends keyof Settings>(key: Key): Settings[Key] {
+	return overridable(key, defaults[key]);
 }

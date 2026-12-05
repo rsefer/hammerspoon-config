@@ -1,4 +1,4 @@
-import { setting } from './defaults.js';
+import { overridable, setting, type Monitors } from './defaults.js';
 import { sizes, type GridSize } from './window-sizes.js';
 import { browsers } from './browsers.js';
 import { terminals } from './terminals.js';
@@ -12,8 +12,13 @@ export interface WindowLayout {
 	sizes: SizeOptions;
 }
 
-type ScreenSetting = 'primaryMonitorName' | 'secondaryMonitorMain' | 'secondaryMonitorAlt' | 'tertiaryMonitorNames';
-const screenSettings: ScreenSetting[] = ['primaryMonitorName', 'secondaryMonitorMain', 'secondaryMonitorAlt', 'tertiaryMonitorNames'];
+export interface LayoutFile {
+	monitors: Monitors;
+	windowLayout: WindowLayout[];
+}
+
+const monitorKeys = ['primaryMonitorName', 'secondaryMonitorMain', 'secondaryMonitorAlt', 'tertiaryMonitorNames'] as const;
+type MonitorKey = typeof monitorKeys[number];
 
 const appGroups: Record<string, string[]> = {
 	browsers: browsers.flatMap(app => [app.bundleID, app.name]),
@@ -22,6 +27,22 @@ const appGroups: Record<string, string[]> = {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isIdentifier(value: unknown): value is string | number {
+	return typeof value === 'string' || typeof value === 'number';
+}
+
+function parseMonitors(value: unknown): Monitors {
+	if (!isRecord(value)) throw new Error('missing "monitors" object');
+	const { primaryMonitorName, secondaryMonitorMain, secondaryMonitorAlt, tertiaryMonitorNames } = value;
+	for (const [key, name] of Object.entries({ primaryMonitorName, secondaryMonitorMain, secondaryMonitorAlt })) {
+		if (typeof name !== 'string') throw new Error(`monitors.${key} must be a string`);
+	}
+	if (!Array.isArray(tertiaryMonitorNames) || !tertiaryMonitorNames.every(isIdentifier)) {
+		throw new Error('monitors.tertiaryMonitorNames must be an array of strings or numbers');
+	}
+	return value as Monitors;
 }
 
 function resolveApps(value: unknown, where: string): string[] {
@@ -35,30 +56,32 @@ function resolveApps(value: unknown, where: string): string[] {
 	});
 }
 
-function resolveScreenName(value: unknown, where: string): string | number {
-	if (typeof value !== 'string' && typeof value !== 'number') throw new Error(`${where} must be a string or number`);
-	if (typeof value !== 'string' || !value.startsWith('$')) return value;
-	const key = value.slice(1) as ScreenSetting;
-	if (!screenSettings.includes(key)) throw new Error(`${where} references unknown setting ${value}`);
-	const resolved = setting(key);
-	if (Array.isArray(resolved)) throw new Error(`${where} ${value} is a list; use it as the whole value`);
-	return resolved;
+function monitorReference(value: unknown): MonitorKey | null {
+	if (typeof value !== 'string' || !value.startsWith('$')) return null;
+	const key = value.slice(1);
+	return monitorKeys.find(candidate => candidate === key) ?? null;
 }
 
-function resolveScreens(value: unknown, where: string): ScreenOptions {
+function resolveScreens(value: unknown, monitors: Monitors, where: string): ScreenOptions {
 	if (!isRecord(value)) throw new Error(`${where}.screens must be an object`);
+	const lookup = (key: MonitorKey): string | (string | number)[] => overridable(key, monitors[key]);
 	const result: ScreenOptions = {};
 	for (const [deskSetup, option] of Object.entries(value)) {
 		const path = `${where}.screens.${deskSetup}`;
-		if (option === null) {
-			result[deskSetup] = null;
-		} else if (typeof option === 'string' && option.startsWith('$') && screenSettings.includes(option.slice(1) as ScreenSetting)) {
-			result[deskSetup] = setting(option.slice(1) as ScreenSetting);
-		} else if (Array.isArray(option)) {
-			result[deskSetup] = option.map((name: unknown) => resolveScreenName(name, path));
-		} else {
-			result[deskSetup] = resolveScreenName(option, path);
-		}
+		const resolveName = (name: unknown): string | number => {
+			if (!isIdentifier(name)) throw new Error(`${path} must be a monitor name, ID or $reference`);
+			const key = monitorReference(name);
+			if (typeof name === 'string' && name.startsWith('$') && !key) throw new Error(`${path} references unknown monitor ${name}`);
+			if (!key) return name;
+			const resolved = lookup(key);
+			if (Array.isArray(resolved)) throw new Error(`${path} ${name} is a list; use it as the whole value`);
+			return resolved;
+		};
+		const key = monitorReference(option);
+		if (option === null) result[deskSetup] = null;
+		else if (key) result[deskSetup] = lookup(key);
+		else if (Array.isArray(option)) result[deskSetup] = option.map(resolveName);
+		else result[deskSetup] = resolveName(option);
 	}
 	return result;
 }
@@ -82,23 +105,35 @@ function resolveSizes(value: unknown, where: string): SizeOptions {
 	return Object.fromEntries(Object.entries(value).map(([deskSetup, size]) => [deskSetup, resolveSize(size, `${where}.sizes.${deskSetup}`)]));
 }
 
-export function parseWindowLayout(json: string): WindowLayout[] {
+export function parseLayoutFile(json: string): LayoutFile {
 	const data: unknown = JSON.parse(json);
 	if (!isRecord(data) || !Array.isArray(data.appGroups)) throw new Error('missing "appGroups" array');
-	return data.appGroups.map((group: unknown, index) => {
+	const monitors = parseMonitors(data.monitors);
+	const windowLayout = data.appGroups.map((group: unknown, index): WindowLayout => {
 		const where = `appGroups[${index}]`;
 		if (!isRecord(group)) throw new Error(`${where} must be an object`);
 		return {
 			apps: resolveApps(group.apps, where),
-			screens: resolveScreens(group.screens, where),
+			screens: resolveScreens(group.screens, monitors, where),
 			sizes: resolveSizes(group.sizes, where)
 		};
 	});
+	return { monitors, windowLayout };
 }
 
-// Layouts live outside this repo; the path can be overridden with the `layoutsPath` user default.
-export function loadWindowLayout(path: string = setting('layoutsPath')): WindowLayout[] {
+// The layouts file lives outside this repo; override its path with the `layoutsPath` user default.
+export function loadLayoutFile(path: string = setting('layoutsPath')): LayoutFile {
 	const json = hs.fs.read(path);
 	if (json == null) throw new Error(`could not read ${path}`);
-	return parseWindowLayout(json);
+	return parseLayoutFile(json);
+}
+
+// Returns null (after logging) rather than throwing, so callers can keep their previous state.
+export function loadLayoutFileSafely(): LayoutFile | null {
+	try {
+		return loadLayoutFile();
+	} catch (error) {
+		console.error(`[SDCWindows] Could not load window layouts: ${error instanceof Error ? error.message : String(error)}`);
+		return null;
+	}
 }

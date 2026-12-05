@@ -56,7 +56,10 @@ See the [Hammerspoon TypeScript guide](https://www.hammerspoon.org/2/main/js/typ
 Per-app screens and sizes live in `~/dotfiles/config/layouts.json` (override the
 path with `hs.userdefaults.set("layoutsPath", ...)`). Saving the file reloads it
 and re-applies the layouts to all running apps, with no Hammerspoon reload needed.
-An invalid edit logs an error and keeps the previous layouts. Each entry in `appGroups` has
+An invalid edit logs an error and keeps the previous layouts. The `monitors` block names the displays used to detect the desk setup and to
+place windows; a user default with the same key (for example
+`hs.userdefaults.set("primaryMonitorName", ...)`) overrides it. Changing it
+re-detects the desk setup. Each entry in `appGroups` has
 `apps`, plus `screens` and `sizes` keyed by desk setup (`deskAlt`, `desk`,
 `laptopWithSide`, `laptop`):
 
@@ -64,7 +67,7 @@ An invalid edit logs an error and keeps the previous layouts. Each entry in `app
   lists in `lib/browsers.ts` and `lib/terminals.ts`.
 - `screens`: `null` (primary/secondary default), a monitor name, ID or UUID, or a
   `"$primaryMonitorName"`, `"$secondaryMonitorMain"`, `"$secondaryMonitorAlt"` or
-  `"$tertiaryMonitorNames"` reference to the settings in `lib/defaults.ts`.
+  `"$tertiaryMonitorNames"` reference to the file's `monitors` block.
 - `sizes`: a preset from `lib/window-sizes.ts` (`"full"`, `"halves.left"`,
   `"thirds.right"`, ...) or a literal `[x, y, width, height]` on the 100×60 grid.
 
@@ -83,8 +86,8 @@ hs.userdefaults.set("muteOnLock", false)
 ## Permissions
 
 The JavaScript config targets Hammerspoon 2. Desk mode is detected at startup
-and whenever connected displays change, using the monitor names and IDs in
-`lib/defaults.ts` (or their user-default overrides). A manual selection lasts until the next
+and whenever connected displays change, using the monitor names and IDs in the
+`monitors` block of the layouts file (or their user-default overrides). A manual selection lasts until the next
 display change or reload, for example in the Hammerspoon 2 console:
 ```
 hs.userdefaults.set("deskSetup", "desk")

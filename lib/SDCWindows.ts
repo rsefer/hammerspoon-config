@@ -1,8 +1,8 @@
-import { setting, secondaryMonitorNames, deskLabels, ignoreTitles, matchesScreenIdentifier } from './defaults.js';
+import { setting, secondaryMonitorNames, deskLabels, ignoreTitles, matchesScreenIdentifier, applyMonitors, detectDeskSetup, type Monitors } from './defaults.js';
 import { sizes, gridWidth, gridHeight, type GridSize } from './window-sizes.js';
 import { browsers } from './browsers.js';
 import { isTerminalApp } from './terminals.js';
-import { loadWindowLayout, type ScreenOptions, type SizeOptions, type WindowLayout } from './window-layout.js';
+import { loadLayoutFileSafely, type LayoutFile, type ScreenOptions, type SizeOptions, type WindowLayout } from './window-layout.js';
 import { initAlert } from './alerts.js';
 
 export default class SDCWindows {
@@ -26,8 +26,9 @@ export default class SDCWindows {
 	pendingPlacements: Map<string, HSTimer>;
 	deskSetupAlert: HSUIAlert | null;
 	windowLayout: WindowLayout[];
+	monitors: Monitors | null;
 
-	constructor() {
+	constructor(layoutFile: LayoutFile | null = loadLayoutFileSafely()) {
 		this.currentDeskSetup = setting('deskSetup');
 		this.appListener = null;
 		this.appTerminateListener = null;
@@ -47,18 +48,29 @@ export default class SDCWindows {
 		this.pendingPlacements = new Map();
 		this.deskSetupAlert = null;
 		this.windowLayout = [];
-		this.reloadLayouts();
+		this.monitors = null;
+		if (layoutFile) this.applyLayoutFile(layoutFile);
 	}
 
-	// Keeps the previous layouts when the file can't be read or is invalid, so a bad edit never clears them.
+	applyLayoutFile(layoutFile: LayoutFile) {
+		applyMonitors(layoutFile.monitors);
+		this.monitors = layoutFile.monitors;
+		this.windowLayout = layoutFile.windowLayout;
+	}
+
+	// Keeps the previous layouts and monitors when the file can't be read or is invalid, so a bad edit never clears them.
 	reloadLayouts() {
-		try {
-			this.windowLayout = loadWindowLayout();
-			return true;
-		} catch (error) {
-			console.error(`[SDCWindows] Could not load window layouts: ${error instanceof Error ? error.message : String(error)}`);
-			return false;
-		}
+		const layoutFile = loadLayoutFileSafely();
+		if (!layoutFile) return false;
+		const monitorsChanged = JSON.stringify(layoutFile.monitors) !== JSON.stringify(this.monitors);
+		this.applyLayoutFile(layoutFile);
+		console.log('[SDCWindows] Reloaded window layouts');
+		hs.application.runningApplications().forEach(app => this.watchApp(app));
+		// Monitor changes can change the detected desk setup; resetting is otherwise enough.
+		const deskSetup = detectDeskSetup();
+		if (monitorsChanged && deskSetup !== this.currentDeskSetup) this.setDeskSetup(deskSetup);
+		else this.resetAllApps(false);
+		return true;
 	}
 
 	// Watches the layouts file's directory, since editors often replace the file rather than modify it.
@@ -74,10 +86,7 @@ export default class SDCWindows {
 					changed.slice(changed.lastIndexOf('/') + 1) === fileName ||
 					flags[index]?.some(flag => ['mustScanSubDirs', 'userDropped', 'kernelDropped', 'rootChanged'].includes(flag))
 				);
-				if (!relevant || !this.reloadLayouts()) return;
-				console.log('[SDCWindows] Reloaded window layouts');
-				hs.application.runningApplications().forEach(app => this.watchApp(app));
-				this.resetAllApps(false);
+				if (relevant) this.reloadLayouts();
 			}).start();
 		} catch (error) {
 			console.warn(`[SDCWindows] Could not watch ${path}: ${error instanceof Error ? error.message : String(error)}`);
@@ -100,7 +109,7 @@ export default class SDCWindows {
 		}
 
 		if (['desk', 'deskAlt'].includes(deskSetup)) {
-			for (const name of secondaryMonitorNames) {
+			for (const name of secondaryMonitorNames()) {
 				const match = hs.screen.all().find(screen => screen.name === name);
 				if (match) return match;
 			}

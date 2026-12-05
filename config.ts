@@ -1,13 +1,18 @@
 import SDCWindows from './lib/SDCWindows.js';
-import { defaults, deskLabels, detectDeskSetup, setting } from './lib/defaults.js';
+import { applyMonitors, defaults, deskLabels, detectDeskSetup, setting } from './lib/defaults.js';
+import { loadLayoutFileSafely } from './lib/window-layout.js';
 import { initAlert } from './lib/alerts.js';
 import { startPowerEvents } from './lib/power-events.js';
 
 hs.ipc.start();
 
+// Monitor identifiers come from the layouts file, so load it before detecting the desk setup.
+const layoutFile = loadLayoutFileSafely();
+if (layoutFile) applyMonitors(layoutFile.monitors);
+
 hs.userdefaults.set('deskSetup', detectDeskSetup());
 hs.userdefaults.set('deskSetupLabel', deskLabels[setting('deskSetup')]);
-const sdcWindows = new SDCWindows();
+const sdcWindows = new SDCWindows(layoutFile);
 
 if (hs.permissions.checkAccessibility()) {
 	sdcWindows.start();

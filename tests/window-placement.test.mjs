@@ -5,9 +5,16 @@ import test from 'node:test';
 
 const require = createRequire(import.meta.url);
 const { default: SDCWindows } = require('../compiled/lib/SDCWindows.js');
-const { detectDeskSetup } = require('../compiled/lib/defaults.js');
+const { detectDeskSetup, applyMonitors, secondaryMonitorNames } = require('../compiled/lib/defaults.js');
 const { sizes } = require('../compiled/lib/window-sizes.js');
-const { parseWindowLayout } = require('../compiled/lib/window-layout.js');
+const { parseLayoutFile } = require('../compiled/lib/window-layout.js');
+
+const testMonitors = {
+	primaryMonitorName: 'PRIMARY-UUID',
+	secondaryMonitorMain: 'Studio Display',
+	secondaryMonitorAlt: 'DELL P2415Q',
+	tertiaryMonitorNames: ['RTKFHD']
+};
 
 function fixture(rejections = 1) {
 	const source = { id: 1, frame: { x: 0, y: 0, w: 1280, h: 800 }, fullFrame: { x: 0, y: 0, w: 1280, h: 800 } };
@@ -309,7 +316,8 @@ test('stopping cancels queued gap refreshes and ignores stale completions', () =
 
 test('layout JSON resolves groups, monitor settings and size presets', () => {
 	fixture(0);
-	const [layout] = parseWindowLayout(JSON.stringify({
+	const { monitors, windowLayout: [layout] } = parseLayoutFile(JSON.stringify({
+		monitors: testMonitors,
 		appGroups: [{
 			apps: ['$terminals', 'Code'],
 			screens: { desk: '$secondaryMonitorAlt', laptop: null, side: '$tertiaryMonitorNames' },
@@ -317,6 +325,7 @@ test('layout JSON resolves groups, monitor settings and size presets', () => {
 		}]
 	}));
 	assert.ok(layout.apps.includes('com.apple.Terminal') && layout.apps.includes('Code'));
+	assert.deepEqual(monitors, testMonitors);
 	assert.deepEqual(layout.screens, { desk: 'DELL P2415Q', laptop: null, side: ['RTKFHD'] });
 	assert.deepEqual(layout.sizes.desk, sizes.thirds.left2);
 	assert.deepEqual(layout.sizes.laptop, [0, 0, 50, 60]);
@@ -324,9 +333,9 @@ test('layout JSON resolves groups, monitor settings and size presets', () => {
 
 test('layout JSON rejects unknown groups, settings and size presets', () => {
 	fixture(0);
-	const parse = group => parseWindowLayout(JSON.stringify({ appGroups: [{ apps: [], screens: {}, sizes: {}, ...group }] }));
+	const parse = group => parseLayoutFile(JSON.stringify({ monitors: testMonitors, appGroups: [{ apps: [], screens: {}, sizes: {}, ...group }] }));
 	assert.throws(() => parse({ apps: ['$nope'] }), /unknown group/);
-	assert.throws(() => parse({ screens: { desk: '$nope' } }), /unknown setting/);
+	assert.throws(() => parse({ screens: { desk: '$nope' } }), /unknown monitor/);
 	assert.throws(() => parse({ sizes: { desk: 'halves.nope' } }), /unknown size preset/);
 	assert.throws(() => parse({ sizes: { desk: [0, 0] } }), /\[x, y, width, height\]/);
 });
@@ -360,6 +369,7 @@ test('editing the layouts file reloads layouts and re-applies them; bad edits ke
 		assert.equal(state.manager.windowLayout, original);
 
 		globalThis.hs.fs.read = () => JSON.stringify({
+			monitors: state.manager.monitors,
 			appGroups: [{ apps: ['Code'], screens: { laptop: null }, sizes: { laptop: 'halves.left' } }]
 		});
 		state.layoutsChanged(['/home/test/dotfiles/config/layouts.json']);
@@ -375,4 +385,50 @@ test('editing the layouts file reloads layouts and re-applies them; bad edits ke
 	}
 	state.manager.stop();
 	assert.equal(state.layoutsDestroyed(), true);
+});
+
+test('layout JSON requires valid monitors', () => {
+	fixture(0);
+	const parse = monitors => parseLayoutFile(JSON.stringify({ monitors, appGroups: [] }));
+	assert.throws(() => parseLayoutFile(JSON.stringify({ appGroups: [] })), /monitors/);
+	assert.throws(() => parse({ ...testMonitors, primaryMonitorName: 5 }), /primaryMonitorName must be a string/);
+	assert.throws(() => parse({ ...testMonitors, tertiaryMonitorNames: 'RTKFHD' }), /tertiaryMonitorNames/);
+	assert.deepEqual(parse(testMonitors).monitors, testMonitors);
+});
+
+test('monitors from the layouts file drive desk setup detection, and user defaults still override', () => {
+	const state = fixture(0);
+	applyMonitors({ ...testMonitors, secondaryMonitorMain: 'Desk Display' });
+	state.screens[1].name = 'Desk Display';
+	assert.equal(detectDeskSetup(state.screens), 'desk');
+	assert.deepEqual(secondaryMonitorNames(), ['Desk Display', 'DELL P2415Q']);
+	globalThis.hs.userdefaults.get = key => key === 'secondaryMonitorMain' ? 'Other' : null;
+	assert.equal(detectDeskSetup(state.screens), 'laptopWithSide');
+	applyMonitors(testMonitors);
+});
+
+test('changing monitors in the layouts file re-detects the desk setup', () => {
+	const state = gapFixture();
+	state.screens[1].name = 'New Display';
+	const defaults = {};
+	globalThis.hs.userdefaults.set = (key, value) => { defaults[key] = value; };
+	globalThis.HSFont = { body: () => null };
+	const alert = { font: () => alert, duration: () => alert, padding: () => alert, show: () => alert };
+	globalThis.hs.ui = { alert: () => alert };
+	globalThis.hs.application.runningApplications = () => [];
+	const log = console.log;
+	console.log = () => {};
+	try {
+		assert.equal(state.manager.currentDeskSetup, 'laptop');
+		globalThis.hs.fs.read = () => JSON.stringify({
+			monitors: { ...testMonitors, secondaryMonitorMain: 'New Display' },
+			appGroups: []
+		});
+		state.layoutsChanged(['/home/test/dotfiles/config/layouts.json']);
+	} finally {
+		console.log = log;
+		applyMonitors(testMonitors);
+	}
+	assert.equal(state.manager.currentDeskSetup, 'desk');
+	assert.equal(defaults.deskSetup, 'desk');
 });
