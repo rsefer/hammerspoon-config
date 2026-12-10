@@ -6473,7 +6473,8 @@ declare namespace hs.hashing {
 
 /**
  * Information about this Mac's hardware and how busy it is (CPU and memory usage, load
- * average, swap and memory pressure), and whether it is in light or dark mode.
+ * average, swap and memory pressure), how long since someone last used it, and whether it is
+ * in light or dark mode.
  *
  * Every reading is a single cheap system call, so to monitor something over time, read it from
  * an `hs.timer`. The exception is CPU usage, which macOS only reports as running totals: a
@@ -6560,6 +6561,15 @@ declare namespace hs.hostinfo {
      * @returns The 1, 5 and 15 minute load averages, or `null` if macOS wouldn't say
      */
     function loadAverage(): number[] | null;
+
+    /**
+     * How long it has been since the last keyboard, mouse, trackpad or other input, in seconds.
+     *
+     * This is the same measure macOS uses to decide when to dim the display or start the screen
+     * saver. Input that apps synthesize (including `hs.eventtap`'s) counts as input too.
+     * @returns Seconds since the last input, with a fractional part, or `null` if macOS wouldn't say
+     */
+    function idleTime(): number | null;
 
     /**
      * How short of memory the system is right now, as macOS judges it. This is the same
@@ -13566,7 +13576,7 @@ declare namespace hs.task {
      * @param args - Array of arguments
      * @param options - Options object or legacy callback
      * @param legacyStreamCallback - Legacy streaming callback
-     * @returns The task's result. If the task exits with a non-zero status or is killed by a signal, the promise rejects with an Error that also has the result's exitCode, stdout, stderr and reason. If the program could not be started, the promise rejects with an Error whose reason is "launchFailed"
+     * @returns The task's result. If the task exits with a non-zero status or is killed by a signal, the promise rejects with an Error that also has the result's exitCode, stdout, stderr and reason. If the program could not be started, the promise rejects with an Error whose reason is "launchFailed". If the task runs for longer than `options.timeout`, the promise rejects as soon as the time runs out, with an Error whose code is "ETIMEDOUT" and reason is "timeout", and whose stdout and stderr hold the output so far
      */
     function runAsync(launchPath: string, args: string[], options?: Object|Function, legacyStreamCallback?: Function): Promise<{exitCode: number, stdout: string, stderr: string}>;
 
@@ -13624,6 +13634,12 @@ declare class HSTask {
      * Terminate the task with extreme prejudice (send SIGKILL)
      */
     kill9(): void;
+
+    /**
+     * Terminate the task and the processes it started (send SIGTERM to its process group, then SIGKILL to any that are still running 5 seconds later)
+     * @remarks Use this when the task starts other processes, as `/bin/sh -c` does for anything more than a single command. `terminate()` signals only the task's own process, so the processes it started keep running and, while they hold its output open, the task doesn't finish. A process that puts itself in a new process group or session, as a daemon does, isn't signalled.
+     */
+    terminateProcessGroup(): void;
 
     /**
      * Interrupt the task (send SIGINT)
@@ -13744,6 +13760,13 @@ declare class TaskBuilder {
      * @returns This builder, for chaining
      */
     withInput(input: string): TaskBuilder;
+
+    /**
+     * Set the most time the task may run for when it is run with run(). A task made with build() can be given a timeout with waitUntilExit() and terminateProcessGroup(), so build() throws if this has been set
+     * @param seconds - The most time the task may run for, in seconds (see the timeout option of `hs.task.runAsync()`)
+     * @returns This builder, for chaining
+     */
+    withTimeout(seconds: number): TaskBuilder;
 
     /**
      * Build and run the task
@@ -15682,6 +15705,98 @@ declare namespace hs.userdefaults {
 }
 
 /**
+ * Listen for spoken commands.
+ *
+ * Create a listener with the phrases it should recognise, give it a callback and start it. When
+ * the user says one of the phrases, the callback is called with the phrase that was recognised.
+ * Recognition is limited to the listener's commands, so short phrases are recognised quickly and
+ * reliably, and nothing else that is said is reported.
+ *
+ * Speech is recognised on this Mac by macOS's speech recognition service, using the default input
+ * device. The first time a listener starts, macOS may download speech recognition assets for the
+ * user's language, and may ask for permission to use the microphone.
+ *
+ * ## Quick start
+ *
+ * ```js
+ * const listener = hs.voicecontrol.create(["open terminal", "what time is it"])
+ * listener.setCallback(command => {
+ *     if (command === "open terminal") hs.application.launchOrFocus("com.apple.Terminal")
+ *     if (command === "what time is it") hs.speech.speak(new Date().toLocaleTimeString())
+ * })
+ * listener.start()
+ * ```
+ */
+declare namespace hs.voicecontrol {
+    /**
+     * Creates a listener for spoken commands. Call `setCallback()` and `start()` on it to begin
+     * recognising them.
+     * @remarks A started listener, and its callback, stay alive until it's stopped, even if you don't keep a reference to it
+     * @param commands The phrases to listen for. They can also be set later with the listener's `commands` property
+     * @returns A new listener, or `null` if macOS's speech recognition isn't available
+     */
+    function create(commands?: string[]): HSVoiceListener | null;
+
+}
+
+/**
+ * A listener for spoken commands. Create one with `hs.voicecontrol.create()`.
+ *
+ * While it's listening, saying one of its `commands` calls its callback with that command. Its
+ * properties can be changed while it's listening, and take effect straight away.
+ */
+declare class HSVoiceListener {
+    /**
+     * Sets the function called when one of the listener's commands is recognised.
+     * @param fn Called with the command that was recognised, exactly as it appears in `commands`, and this listener
+     * @returns self, for chaining
+     */
+    setCallback(fn: (command: string, listener: HSVoiceListener) => void): HSVoiceListener;
+
+    /**
+     * Starts listening for commands.
+     * @remarks A started listener, and its callback, stay alive until it's stopped, even if you don't keep a reference to it
+     * @returns self, for chaining
+     */
+    start(): HSVoiceListener;
+
+    /**
+     * Stops listening for commands.
+     * @returns self, for chaining
+     */
+    stop(): HSVoiceListener;
+
+    /**
+     * A unique identifier for this listener.
+     */
+    readonly identifier: string;
+
+    /**
+     * The phrases this listener recognises. Values that aren't strings or numbers, and
+     * empty strings, are ignored.
+     */
+    commands: string[];
+
+    /**
+     * Whether the listener only recognises commands while Hammerspoon 2 is the frontmost app.
+     * Defaults to `false`.
+     */
+    foregroundOnly: boolean;
+
+    /**
+     * Whether other apps' speech recognizers are blocked while this listener is listening.
+     * Defaults to `false`.
+     */
+    blocksOtherRecognizers: boolean;
+
+    /**
+     * Whether the listener is listening for commands.
+     */
+    readonly isListening: boolean;
+
+}
+
+/**
  * Control and query Wi-Fi interfaces, scan for networks, and watch for Wi-Fi events.
  *
  * Built on CoreWLAN. Fields that reveal network identity — `ssid`, `bssid`, `countryCode`,
@@ -15944,9 +16059,15 @@ declare namespace hs.window {
      * This includes windows in native fullscreen and on other Spaces, with one limitation: macOS
      * only reveals a window on a Space that isn't visible if its app has already handed that
      * window to an accessibility client, e.g. because Hammerspoon listed it while its Space was
-     * visible. A window that no accessibility client has looked at since it was created is
-     * missing until its Space is next visible, unless it's its app's main or focused window,
-     * which are always included.
+     * visible. Once Hammerspoon has listed windows once, it notes each window regular apps create
+     * from then on, so those are always included. A window created before that, which no
+     * accessibility client has looked at since, is missing until its Space is next visible (or
+     * a few seconds after another accessibility client looks at it), unless it's its app's main
+     * or focused window, which are always included.
+     *
+     * An app that's too busy to answer in time (e.g. one whose main thread is stuck on some work)
+     * gives the windows it had when it last answered, leaving out any that have since closed; a
+     * window it opened in the meantime is missing until it answers again.
      * @returns An array of all windows
      */
     function allWindows(): HSWindow[];
@@ -16101,6 +16222,11 @@ declare class HSWindow {
     /**
      * Moves this window to another space, without switching to it. This works for any app's
      * windows, and doesn't use Mission Control.
+     *
+     * If the window is focused, focus passes to the frontmost other window on the space it
+     * leaves (or to no window at all, if there isn't one), as when you drag a window to another
+     * desktop in Mission Control. When you next switch to the space the window was moved to,
+     * its app is activated there with the window in front.
      *
      * Only windows on a desktop can be moved, and only to a desktop - not to or from a
      * fullscreen space. Windows set to appear on every space can't be moved either.
