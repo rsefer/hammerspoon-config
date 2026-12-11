@@ -7888,6 +7888,9 @@ declare namespace hs.keycodes {
 
     /**
      * Returns the localized names of all currently enabled input methods.
+     *
+     * Includes both input methods with modes (e.g. each of Japanese's Hiragana and Katakana) and
+     * input methods with a single mode.
      * @returns An array of input method name strings. May be empty if none are enabled.
      */
     function methods(): string[];
@@ -7901,6 +7904,9 @@ declare namespace hs.keycodes {
 
     /**
      * Switches the active input method to the one with the given localized name.
+     *
+     * The app with keyboard focus is asked to switch, the way the Input menu does it, so the
+     * input method is ready for typing straight away even though Hammerspoon isn't focused.
      * @param methodName The localized name of the input method to activate. Use `methods()` to enumerate valid names.
      * @returns `true` if the method was found and selected, `false` otherwise.
      */
@@ -7908,6 +7914,10 @@ declare namespace hs.keycodes {
 
     /**
      * Switches the active input source to the one with the given reverse-DNS identifier.
+     *
+     * When the source is an input method, the app with keyboard focus is asked to switch, the way
+     * the Input menu does it, so the input method is ready for typing straight away even though
+     * Hammerspoon isn't focused.
      * @param sourceID The input source ID to activate (e.g. `"com.apple.keylayout.British"`). Use `currentSourceID()` to see the current value.
      * @returns `true` if the source was found and selected, `false` otherwise.
      */
@@ -12731,6 +12741,88 @@ interface HSSpeechVoice {
 }
 
 /**
+ * What every loaded Spoon has: the details `hs.spoons.load()` sets on it from its `spoon.json`.
+ */
+interface HSSpoon {
+    /** The Spoon's name */
+    readonly name: string;
+    /** Who wrote the Spoon */
+    readonly author: string;
+    /** The Spoon's version */
+    readonly version: string;
+    /** What the Spoon does */
+    readonly description: string;
+}
+
+/**
+ * A hotkey for one of a Spoon's actions, as `[mods, key, message]` or `{ mods, key, message }`.
+ * `message` is optional: a string is shown when the hotkey is pressed, and `true` shows the
+ * action's own message.
+ */
+type HSSpoonHotkey = [mods: string[], key: string | number, message?: string | boolean] | { mods: string[]; key: string | number; message?: string | boolean };
+
+/**
+ * The methods `hs.spoons.load()` gives a Spoon that exports `bindings`, whose actions are `Action`.
+ */
+interface HSSpoonHotkeyMethods<Action extends string> {
+    /**
+     * Binds hotkeys to the Spoon's actions. A hotkey of `null` or `false` unbinds the action's hotkey.
+     * @param mapping The hotkey for each action, keyed by the action's name
+     * @returns The Spoon, so calls can be chained
+     */
+    bindHotkeys(mapping: { [A in Action]?: HSSpoonHotkey | null | false }): this;
+
+    /**
+     * Unbinds the hotkeys of some or all of the Spoon's actions.
+     * @param actions The actions whose hotkeys to unbind, or all of them if it's left out
+     * @returns The Spoon, so calls can be chained
+     */
+    unbindHotkeys(actions?: Action[]): this;
+}
+
+/**
+ * The Spoon whose init.js exports `Exports`, once `hs.spoons.load()` has loaded it. A Spoon's
+ * init.d.ts registers itself as `HSSpoons[name]: HSSpoonOf<typeof its exports>`.
+ */
+type HSSpoonOf<Exports> = HSSpoon & (Exports extends { bindings: infer Bindings }
+    ? Omit<Exports, keyof HSSpoon | "bindHotkeys" | "unbindHotkeys"> & HSSpoonHotkeyMethods<Extract<keyof Bindings, string>>
+    : Omit<Exports, keyof HSSpoon>);
+
+/**
+ * The Spoons that ship type declarations, keyed by name. Each Spoon's init.d.ts adds itself, with
+ * `declare global { interface HSSpoons { Name: HSSpoonOf<...> } }`, so including `Spoons/*\/init.d.ts`
+ * in your tsconfig.json types `hs.spoons.load("Name")`, `hs.spoons.use("Name", ...)` and
+ * `hs.spoons.Name`.
+ */
+interface HSSpoons {}
+
+/**
+ * A Spoon that doesn't ship type declarations: its details, and anything else.
+ */
+type HSUntypedSpoon = HSSpoon & { [property: string]: any };
+
+/**
+ * The Spoon named `Name`: its declared type if it ships one, or else `HSUntypedSpoon`.
+ */
+type HSSpoonNamed<Name extends string> = Name extends keyof HSSpoons ? HSSpoons[Name] : HSUntypedSpoon;
+
+/**
+ * The settings `hs.spoons.use()`'s `config` can set on the Spoon named `Name`: the properties it
+ * exports that aren't methods.
+ */
+type HSSpoonConfig<Name extends string> = Name extends keyof HSSpoons
+    ? { [K in keyof HSSpoons[Name] as K extends keyof HSSpoon ? never : HSSpoons[Name][K] extends (...args: any[]) => any ? never : K]?: HSSpoons[Name][K] }
+    : Record<string, any>;
+
+/**
+ * The hotkeys `hs.spoons.use()`'s `hotkeys` can bind for the Spoon named `Name`: what its
+ * `bindHotkeys()` takes.
+ */
+type HSSpoonHotkeys<Name extends string> = Name extends keyof HSSpoons
+    ? (HSSpoons[Name] extends { bindHotkeys(mapping: infer Mapping): any } ? Mapping : Record<string, any>)
+    : Record<string, any>;
+
+/**
  * Load, install and update Spoons - packaged, reusable pieces of configuration.
  *
  * Spoons live in the `Spoons` directory inside your config directory. Every Spoon you load is
@@ -12808,10 +12900,10 @@ declare namespace hs.spoons {
      * @returns Whatever the Spoon's `init.js` assigned to `module.exports`
      * @throws {Error} Throws an Error on failure; wrap calls in try/catch to handle it.
      */
-    function load(name: string, options?: {
+    function load<Name extends string>(name: Name, options?: {
         /** A directory to load the Spoon from instead of `Spoons/`. A relative path is relative to your config directory, and `~` is your home directory. */
         path?: string;
-    } | null): Object;
+    } | null): HSSpoonNamed<Name>;
 
     /**
      * Download a Spoon and install it into the `Spoons` directory. It isn't loaded: call
@@ -12931,7 +13023,7 @@ declare namespace hs.spoons {
      * @param options How to install, load and configure the Spoon
      * @returns Resolves with the Spoon once it's loaded and configured, or null if `disable` is true
      */
-    function use(name: string, options?: {
+    function use<Name extends string>(name: Name, options?: {
         /** Where to install the Spoon from if it isn't installed, as for `hs.spoons.install()` */
         source?: string;
         /** The branch, tag or commit to install from, as for `hs.spoons.install()` */
@@ -12941,16 +13033,16 @@ declare namespace hs.spoons {
         /** A directory to load the Spoon from instead (relative to your config directory), as for `hs.spoons.load()`. Takes precedence over `source`, `ref` and `sha256` */
         path?: string;
         /** Properties to set on the Spoon's object; which ones it reads is up to the Spoon */
-        config?: Record<string, any>;
+        config?: HSSpoonConfig<Name>;
         /** Passed to the Spoon's `bindHotkeys()`, or `"default"` passes its `defaultHotkeys` */
-        hotkeys?: Record<string, any> | "default";
+        hotkeys?: HSSpoonHotkeys<Name> | "default";
         /** Called with the Spoon after it's configured */
-        fn?: (spoon: Object) => void;
+        fn?: (spoon: HSSpoonNamed<Name>) => void;
         /** `true` calls the Spoon's `start()` last */
         start?: boolean;
         /** `true` does nothing at all, which is easier than commenting the call out */
         disable?: boolean;
-    }): Promise<Object | null>;
+    }): Promise<HSSpoonNamed<Name> | null>;
 
     /**
      * Whether `update()` or `updateAll()` is running. It stays true for the whole of an
@@ -16044,10 +16136,9 @@ declare namespace hs.window {
     /**
      * Get the window with the given ID
      *
-     * This is much faster than searching `allWindows()` for the ID, because it only asks the
-     * application that owns the window for its windows. Like `allWindows()`, this can find
-     * minimized windows, windows of hidden applications, and windows in native fullscreen and on
-     * other Spaces, with the same limitation.
+     * Like `allWindows()`, this can find minimized windows, windows of hidden applications, and
+     * windows in native fullscreen and on other Spaces, with the same limitation. A window
+     * Hammerspoon isn't already watching is looked for in the application that owns it.
      * @param id The window's ID (see the `id` property on `hs.window` objects)
      * @returns The window, or null if there is no window with that ID
      */
@@ -16056,18 +16147,20 @@ declare namespace hs.window {
     /**
      * Get all windows from all applications
      *
+     * Hammerspoon watches every application's windows from the moment `hs.window`, or anything
+     * else that needs windows, is first used, so this returns straight away, without waiting for
+     * applications to answer.
+     *
      * This includes windows in native fullscreen and on other Spaces, with one limitation: macOS
      * only reveals a window on a Space that isn't visible if its app has already handed that
-     * window to an accessibility client, e.g. because Hammerspoon listed it while its Space was
-     * visible. Once Hammerspoon has listed windows once, it notes each window regular apps create
-     * from then on, so those are always included. A window created before that, which no
-     * accessibility client has looked at since, is missing until its Space is next visible (or
-     * a few seconds after another accessibility client looks at it), unless it's its app's main
-     * or focused window, which are always included.
+     * window to an accessibility client. Every window created while Hammerspoon is watching is
+     * included, as are each app's main and focused windows. A window that was already on
+     * another Space when Hammerspoon started watching, and that no accessibility client has
+     * looked at, is missing until its Space is next visible.
      *
-     * An app that's too busy to answer in time (e.g. one whose main thread is stuck on some work)
-     * gives the windows it had when it last answered, leaving out any that have since closed; a
-     * window it opened in the meantime is missing until it answers again.
+     * An app that's too busy to answer (e.g. one whose main thread is stuck on some work) keeps
+     * the windows it had when it last answered, leaving out any that have since closed; a window
+     * it opened in the meantime appears once it answers again.
      * @returns An array of all windows
      */
     function allWindows(): HSWindow[];
@@ -16218,6 +16311,29 @@ declare class HSWindow {
      * @returns true if the window was moved and resized (or, for an animated change, started moving), otherwise false
      */
     moveAndResize(frame: HSRect, duration?: number): boolean;
+
+    /**
+     * Move the window to another screen, keeping its place on the screen
+     *
+     * The window keeps its position relative to the usable area of the screen (`HSScreen.frame`),
+     * so a window filling the left half of one screen fills the left half of the other. Its size
+     * is scaled with the screen, unless `resize` is `false`, in which case it keeps its size and
+     * its centre keeps its relative position instead.
+     *
+     * The window moves from the screen holding most of it (`screen`). Moving it to that same
+     * screen leaves it where it is, unless `ensureInBounds` brings it on screen.
+     * @param screen The screen to move the window to
+     * @param options How to move the window
+     * @returns true if the window was moved (or, for an animated move, started moving), otherwise false
+     */
+    moveToScreen(screen: HSScreen, options?: {
+        /** `false` to keep the window's size, rather than scaling it with the screen. Defaults to `true` */
+        resize?: boolean;
+        /** `true` to shrink and move the window so that all of it is inside the screen's usable area. Defaults to `false` */
+        ensureInBounds?: boolean;
+        /** How many seconds to animate the move over. Defaults to `hs.window.animationDuration`; `0` moves it straight away */
+        duration?: number;
+    } | null): boolean;
 
     /**
      * Moves this window to another space, without switching to it. This works for any app's
