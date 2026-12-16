@@ -38,7 +38,7 @@ declare class HSColor {
      * Update this color's value.
      *
      * If this color is bound to a UI element, the canvas re-renders automatically.
-     * @param value A hex color string (e.g. "#FF0000") or another HSColor object
+     * @param value A hex color string (e.g. "#FF0000"), `"clear"`, or another HSColor object
      */
     set(value: string | HSColor): void;
 
@@ -1829,7 +1829,7 @@ declare namespace hs.ax {
 
     /**
      * Get the accessibility element at the specific screen position
-     * @param point An HSPoint object containing screen coordinates
+     * @param point An HSPoint containing screen coordinates. A plain object such as `{x: 100, y: 200}` is not accepted; use `new HSPoint(100, 200)`.
      * @returns The AXElement at that position, or nil if none found
      */
     function elementAtPoint(point: HSPoint): HSAXElement | null;
@@ -3911,13 +3911,19 @@ declare namespace hs.chooser {
  *
  * ## Keyboard shortcuts
  *
- * - **Return** — confirm selection
+ * - **Return** — confirm selection. Return with any modifiers does too, so `onSelect` can read
+ *   `hs.eventtap.currentModifiers()` to offer alternative actions (e.g. Cmd-Return to copy instead of paste)
  * - **Escape** — dismiss (calls `onSelect` with `null`)
  * - **↑ / ↓** — move through results
  * - **Ctrl-N / Ctrl-P** — move through results (alternative to ↑ / ↓)
  * - **Page Up / Page Down** (or **Fn-↑ / Fn-↓**) — move through results a page (`visibleRows` rows) at a time
- * - **Home / End** (or **Fn-← / Fn-→**) — jump to the first / last result
+ * - **Home / End** (or **Fn-← / Fn-→**, **Cmd-↑ / Cmd-↓**) — jump to the first / last result
  * - **Cmd-1 ... Cmd-9, Cmd-0** — instantly select one of the first ten results
+ * - **Tab** — alternate between selecting the whole query (so typing replaces it) and putting the cursor at its end
+ *
+ * While an input method (such as Japanese, Chinese or Korean) is composing text in the search field,
+ * it gets these keys first: Return commits the text, Escape cancels it, and the arrow keys and Tab
+ * move through its candidates. The query only includes text once the input method has committed it.
  */
 declare class HSChooser {
     /**
@@ -4933,6 +4939,8 @@ declare namespace hs.eventtap {
     /**
      * Type a string of characters as individual key events.
      *
+     * Any Unicode text can be typed, including emoji, whatever the current keyboard layout.
+     *
      * A 5 ms pause is inserted between each key-down and key-up event. This blocks the
      * calling thread (the main thread) for the duration of typing — for long strings,
      * prefer `keyStrokesAsync()` to avoid stalling the rest of Hammerspoon while typing.
@@ -4943,8 +4951,10 @@ declare namespace hs.eventtap {
     /**
      * Type a string of characters as individual key events, without blocking the main thread.
      *
-     * Behaves like `keyStrokes()`, but the key events are posted from a background task, so
-     * JavaScript execution and the rest of Hammerspoon continue running while typing proceeds.
+     * Types the same text as `keyStrokes()`, but the key events are posted from a background task,
+     * so JavaScript execution and the rest of Hammerspoon continue running while typing proceeds.
+     * There is no pause between the events, so this is also much faster. If an app misses
+     * characters typed this quickly, use `keyStrokes()` instead.
      * @param text The string to type
      * @returns A Promise that resolves once every character has been posted.
      */
@@ -10617,10 +10627,6 @@ declare namespace hs.power {
         isCharged: boolean;
         /** What the Mac is running on */
         source: "ac" | "battery" | "ups" | "unknown";
-        /** Health string, e.g. `"Good"`, or `"Unknown"` */
-        health: string;
-        /** Health condition detail */
-        healthCondition: string | null;
         /** Charge cycle count */
         cycleCount: number | null;
         /** Current capacity in mAh */
@@ -10637,9 +10643,9 @@ declare namespace hs.power {
         watts: number | null;
         /** Temperature in °C */
         temperature: number | null;
-        /** Estimated minutes remaining, or `null` if calculating */
+        /** Estimated minutes until the battery is empty, or `null` if calculating or not running on battery */
         timeRemaining: number | null;
-        /** Estimated minutes to full charge, or `null` if not applicable */
+        /** Estimated minutes to full charge, or `null` if calculating or not charging */
         timeToFullCharge: number | null;
         /** Battery serial number */
         serial: string | null;
@@ -10770,7 +10776,7 @@ type HSPowerEvent = "screensDidSleep" | "screensDidWake" | "screensDidLock" | "s
  * apps), and shows one of them at a time: its *current* space. Every space belongs to exactly
  * one screen. The *focused* space is the current space of whichever screen has keyboard focus.
  * So a screen has `spaces` and a `currentSpace`, every `HSSpace` knows its `screen`, and a
- * window knows its `spaces` and can `moveToSpace()`.
+ * window knows its `spaces`.
  *
  * This relies on "Displays have separate Spaces" being turned on in System Settings → Desktop &
  * Dock, which is macOS's default. If it's off, macOS treats all your screens as one, so every
@@ -10790,7 +10796,6 @@ type HSPowerEvent = "screensDidSleep" | "screensDidWake" | "screensDidLock" | "s
  * its buttons through the Accessibility API, since only macOS itself can make those changes.
  * These need Accessibility permission, return Promises, and visibly open Mission Control. They
  * depend on Mission Control's undocumented internal UI, so they can break in a macOS update too.
- * Moving a window to another space doesn't need Mission Control.
  *
  * ```javascript
  * // Switch the main screen to its next space
@@ -10802,10 +10807,6 @@ type HSPowerEvent = "screensDidSleep" | "screensDidWake" | "screensDidLock" | "s
  * hs.screen.main().addSpace()
  *     .then(space => space.remove())
  *     .catch(err => console.error(err))
- *
- * // Send the focused window to the main screen's last desktop
- * const desktops = hs.screen.main().spaces.filter(s => s.type === "desktop")
- * hs.window.focusedWindow().moveToSpace(desktops[desktops.length - 1])
  *
  * // Watch for screens switching space
  * hs.screen.on('spaceChange', ({ screen, from, to }) => {
@@ -11191,8 +11192,6 @@ declare class HSScreen {
  * always reports the space's current state, so there's no need to fetch it again after
  * something changes. If the space is removed, `exists` becomes `false`, its other properties
  * become `null`, and its methods reject.
- *
- * To move a window to a space, use the window's `moveToSpace()`.
  *
  * Compare spaces by `id`, not with `===`: two lookups of the same space give two different objects.
  */
@@ -14603,6 +14602,22 @@ declare class HSUIWindow {
     titled(show: boolean): HSUIWindow;
 
     /**
+     * Allow or prevent the window from taking keyboard focus
+     *
+     * By default a titled window can take keyboard focus and a borderless one (`.titled(false)`)
+     * cannot, so text fields and web views in a borderless window don't receive typing.
+     * Pass `true` to let a borderless window take focus, or `false` to keep a titled
+     * window from taking it. Can be called before or after `show()`; it changes whether
+     * the window can take focus, not whether it has it right now.
+     *
+     * Keystrokes only reach the window while Hammerspoon is the active application.
+     * Clicking the window activates Hammerspoon.
+     * @param enable Pass `true` to let the window take keyboard focus, `false` to prevent it
+     * @returns Self for chaining
+     */
+    allowKeyboardFocus(enable: boolean): HSUIWindow;
+
+    /**
      * Show or hide the close button on the window
      *
      * Requires `.titled(true)` to be visible. Enabled by default.
@@ -14694,7 +14709,12 @@ declare class HSUIWindow {
 
     /**
      * Set the window's background color
-     * @param colorValue A hex color string (e.g. "#FF0000") or an HSColor object
+     *
+     * By default the window has the standard macOS window background, which follows the system's
+     * light or dark appearance, as does text with no `foregroundColor()`. Pass `"clear"` for a
+     * transparent window, e.g. for an overlay. When you set a fixed color, also set the text
+     * colors, or text may be unreadable in one of the appearances.
+     * @param colorValue A hex color string (e.g. "#FF0000"), `"clear"` for a transparent background, or an HSColor object
      * @returns Self for chaining
      */
     backgroundColor(colorValue: string | HSColor): HSUIWindow;
@@ -14745,21 +14765,45 @@ declare class HSUIWindow {
 
     /**
      * Begin a vertical stack (elements arranged top to bottom)
-     * @returns Self for chaining (call `end()` when done)
+     *
+     * There are two ways to fill a container. Either add its children after this call and close it
+     * with `end()`, or pass a function that adds them: it's called straight away with this window,
+     * and the container is closed automatically when it returns (or throws). Containers can be nested
+     * to any depth either way, and the two styles can be mixed. After a content function, the
+     * container itself is the current element, so modifiers chained after the call (`padding()`,
+     * `spacing()`) apply to it.
+     * @param content Adds the container's children; omit it to use `end()` instead
+     * @returns Self for chaining (call `end()` when done, unless `content` was given)
      */
-    vstack(): HSUIWindow;
+    vstack(content?: (window: HSUIWindow) => void): HSUIWindow;
 
     /**
      * Begin a horizontal stack (elements arranged left to right)
-     * @returns Self for chaining (call `end()` when done)
+     *
+     * There are two ways to fill a container. Either add its children after this call and close it
+     * with `end()`, or pass a function that adds them: it's called straight away with this window,
+     * and the container is closed automatically when it returns (or throws). Containers can be nested
+     * to any depth either way, and the two styles can be mixed. After a content function, the
+     * container itself is the current element, so modifiers chained after the call (`padding()`,
+     * `spacing()`) apply to it.
+     * @param content Adds the container's children; omit it to use `end()` instead
+     * @returns Self for chaining (call `end()` when done, unless `content` was given)
      */
-    hstack(): HSUIWindow;
+    hstack(content?: (window: HSUIWindow) => void): HSUIWindow;
 
     /**
      * Begin a z-stack (overlapping elements)
-     * @returns Self for chaining (call `end()` when done)
+     *
+     * There are two ways to fill a container. Either add its children after this call and close it
+     * with `end()`, or pass a function that adds them: it's called straight away with this window,
+     * and the container is closed automatically when it returns (or throws). Containers can be nested
+     * to any depth either way, and the two styles can be mixed. After a content function, the
+     * container itself is the current element, so modifiers chained after the call (`padding()`,
+     * `spacing()`) apply to it.
+     * @param content Adds the container's children; omit it to use `end()` instead
+     * @returns Self for chaining (call `end()` when done, unless `content` was given)
      */
-    zstack(): HSUIWindow;
+    zstack(content?: (window: HSUIWindow) => void): HSUIWindow;
 
     /**
      * Add flexible spacing that expands to fill available space
@@ -16226,16 +16270,6 @@ declare namespace hs.window {
     function spacesForID(id: number): HSSpace[];
 
     /**
-     * Moves the window with the given ID to another space, without switching to it. This is the
-     * same as an `HSWindow`'s `moveToSpace()`, for windows you only have the ID of, such as
-     * those from `HSSpace.windowIDs()`.
-     * @param id The window's ID
-     * @param space The desktop to move the window to
-     * @returns A Promise that resolves once the window is on that space, or rejects with the reason it couldn't be moved
-     */
-    function moveToSpaceForID(id: number, space: HSSpace): Promise<void>;
-
-    /**
      * Find windows by title
      * Parameter title: The window title to search for. All windows with titles that include this string, will be matched
      * @param title The window title to search for. All windows with titles that include this string, will be matched
@@ -16336,22 +16370,6 @@ declare class HSWindow {
     } | null): boolean;
 
     /**
-     * Moves this window to another space, without switching to it. This works for any app's
-     * windows, and doesn't use Mission Control.
-     *
-     * If the window is focused, focus passes to the frontmost other window on the space it
-     * leaves (or to no window at all, if there isn't one), as when you drag a window to another
-     * desktop in Mission Control. When you next switch to the space the window was moved to,
-     * its app is activated there with the window in front.
-     *
-     * Only windows on a desktop can be moved, and only to a desktop - not to or from a
-     * fullscreen space. Windows set to appear on every space can't be moved either.
-     * @param space The desktop to move the window to
-     * @returns A Promise that resolves once the window is on that space, or rejects with the reason it couldn't be moved
-     */
-    moveToSpace(space: HSSpace): Promise<void>;
-
-    /**
      * Focus this window
      *
      * The window becomes its application's main window, and the application is brought to the front
@@ -16404,9 +16422,19 @@ declare class HSWindow {
     close(): boolean;
 
     /**
-     * Center the window on the screen
+     * Center the window in a screen's usable area
+     *
+     * The window keeps its size. By default it is centered on the screen holding most of it (`screen`).
+     * @param screen The screen to center the window on. Defaults to the window's own screen
+     * @param options How to move the window
+     * @returns true if the window was moved (or, for an animated move, started moving), otherwise false
      */
-    centerOnScreen(): void;
+    centerOnScreen(screen?: HSScreen | null, options?: {
+        /** `true` to shrink the window to fit inside the screen's usable area, if it is bigger. Defaults to `false` */
+        ensureInBounds?: boolean;
+        /** How many seconds to animate the move over. Defaults to `hs.window.animationDuration`; `0` moves it straight away */
+        duration?: number;
+    } | null): boolean;
 
     /**
      * The windows to the right of this one, nearest first
