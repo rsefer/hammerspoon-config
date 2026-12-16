@@ -12,15 +12,10 @@ The plain JavaScript entry point loads the compiled TypeScript config from
 the generated files. All library modules are linted and strictly type-checked.
 Imports retain `.js` extensions so the compiled CommonJS modules load correctly.
 
-The build compiles the Raycast gap helper separately with `tsconfig.node.json`
-to keep Node typings isolated from Hammerspoon globals. The window manager runs
-the generated helper under Node at startup and when Raycast's settings snapshots
-change. Fullscreen windows are skipped when resetting app layouts. To inspect
-the helper's output directly after building:
-
-```sh
-node compiled/lib/external/raycast-window-gaps.js --json
-```
+Raycast's Window Management gaps are read in-process from its newest Cloud Sync
+settings snapshot (`lib/raycast-gaps.ts`) at startup and whenever the snapshots
+change, so no Node installation is needed at runtime. Fullscreen windows are
+skipped when resetting app layouts.
 
 Start development mode with:
 

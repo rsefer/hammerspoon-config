@@ -6,7 +6,7 @@ let running = false;
 let pending = false;
 
 const watcher = chokidar.watch([
-	'config.ts', 'init.js', 'lib', 'scripts', 'eslint.config.mjs', 'tsconfig.json', 'tsconfig.node.json', 'hammerspoon.d.ts'
+	'config.ts', 'init.js', 'lib', 'scripts', 'eslint.config.mjs', 'tsconfig.json', 'hammerspoon.d.ts'
 ], { ignoreInitial: true });
 
 function command(executable, args) {

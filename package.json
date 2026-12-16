@@ -2,11 +2,11 @@
   "name": "hammerspoon-config",
   "private": true,
   "scripts": {
-    "build": "tsc && tsc -p tsconfig.node.json",
+    "build": "tsc",
     "update:hammerspoon": "node scripts/update-hammerspoon.mjs --pre",
     "docs:typescript": "node scripts/update-hammerspoon-types.mjs",
     "test": "npm run build && node --test tests/*.test.mjs",
-    "typecheck": "tsc --noEmit && tsc -p tsconfig.node.json --noEmit",
+    "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "lint:fix": "npm run lint -- --fix",
     "start": "node scripts/start.mjs"

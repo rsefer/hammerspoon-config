@@ -76,7 +76,6 @@ console.log(`[update] Latest: ${version}${release.prerelease ? ' (pre-release)' 
 const asset = release.assets.find(a => /^Hammerspoon-2-.*\.zip$/.test(a.name) && !/dSYM/i.test(a.name));
 if (!asset) throw new Error(`No app zip found in release ${version}`);
 
-let relaunch = false;
 if (current === version && !force) {
 	console.log('[update] Already up to date; skipping install (use --force to reinstall).');
 } else {
@@ -97,7 +96,7 @@ if (current === version && !force) {
 		const verify = run('codesign', ['--verify', '--deep', '--strict', newApp], { allowFailure: true });
 		if (verify.status !== 0) throw new Error(`Code signature check failed: ${verify.stderr.trim()}`);
 
-		relaunch = await quitApp();
+		await quitApp();
 		await rm(appPath, { recursive: true, force: true });
 		run('ditto', [newApp, appPath]);
 		console.log(`[update] Installed ${appPath}`);

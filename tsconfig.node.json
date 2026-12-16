@@ -1,9 +1,0 @@
-{
-  "extends": "./tsconfig.json",
-  "compilerOptions": {
-    "types": ["node"]
-  },
-  "files": [],
-  "include": ["lib/external/raycast-window-gaps.ts"],
-  "exclude": ["compiled", "node_modules"]
-}

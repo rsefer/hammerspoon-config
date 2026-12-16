@@ -148,7 +148,7 @@ test('new Messages windows use the laptop layout', () => {
 		allWindows: [window], mainWindow: window
 	};
 	window.application = app;
-	state.manager.processCreatedWindow(app, { title: window.title });
+	state.manager.processCreatedWindow(window);
 	assert.deepEqual(window.frame, state.manager.layoutFrame(state.screens[0], sizes.halves.right));
 });
 
@@ -218,9 +218,14 @@ test('disconnection, app termination, and stop cancel corrections', () => {
 	}
 });
 
+const snapshotDir = '/home/test/Library/Application Support/com.raycast.macos/cloud-sync/settings-snapshots';
+
 function gapFixture() {
 	const state = fixture(0);
-	const tasks = [];
+	const snapshot = { gaps: { innerGap: 8, outerGap: 8 }, broken: false };
+	const snapshotJSON = gaps => JSON.stringify({
+		tables: { internal_extensions: [{ id: 'e:r:window-management', syncedMeta: gaps }] }
+	});
 	let callback;
 	let layoutsCallback;
 	let layoutsDestroyed = false;
@@ -235,37 +240,37 @@ function gapFixture() {
 		start() { return this; },
 		destroy() { layoutsDestroyed = true; }
 	};
+	const readLayouts = globalThis.hs.fs.read;
 	globalThis.hs.fs = {
 		homeDirectory: () => '/home/test',
-		read: globalThis.hs.fs.read,
+		read(path) {
+			if (path === `${snapshotDir}/new.json`) return snapshot.broken ? '{ not json' : snapshotJSON(snapshot.gaps);
+			if (path === `${snapshotDir}/old.json`) return snapshotJSON({ innerGap: 99, outerGap: 99 });
+			return readLayouts(path);
+		},
+		list: path => path === snapshotDir ? ['old.json', 'new.json', 'notes.txt'] : null,
+		attributes: path => ({ modificationDate: path.endsWith('new.json') ? 200 : 100 }),
 		createPathWatcher(path) {
 			if (path === '~/dotfiles/config') return layoutsWatcher;
 			assert.equal(path, '/home/test/Library/Application Support');
 			return watcher;
 		}
 	};
-	globalThis.hs.appinfo = { configDir: '/config', environment: {} };
-	globalThis.hs.task = {
-		create(_executable, _args, complete, _environment, output) {
-			const task = {
-				start() {},
-				terminate() { this.terminated = true; },
-				finish(gaps, exitCode = 0) {
-					output(exitCode === 0 ? 'stdout' : 'stderr', exitCode === 0 ? JSON.stringify(gaps) : 'helper failed');
-					complete(exitCode, 'exit');
-				}
-			};
-			tasks.push(task);
-			return task;
-		}
-	};
-	globalThis.hs.application.on = () => {};
-	globalThis.hs.application.off = () => {};
 	globalThis.hs.application.matchingName = () => null;
 	globalThis.hs.application.matchingBundleID = () => null;
+	const filterListeners = {};
+	globalThis.hs.windowfilter = {
+		create(rules) {
+			filterListeners.rules = rules;
+			return {
+				on(event, listener) { filterListeners[event] = listener; },
+				off(event, listener) { if (filterListeners[event] === listener) delete filterListeners[event]; }
+			};
+		}
+	};
 	state.manager.start();
 	return {
-		...state, tasks,
+		...state, snapshot, filterListeners,
 		changed(paths, flags = paths.map(() => [])) { callback(paths, flags); },
 		layoutsChanged(paths, flags = paths.map(() => [])) { layoutsCallback(paths, flags); },
 		destroyed: () => destroyed,
@@ -273,51 +278,108 @@ function gapFixture() {
 	};
 }
 
-test('Raycast snapshots trigger refreshes and unrelated changes do not', () => {
+test('the newest Raycast snapshot sets the gaps, and only relevant changes re-read it', () => {
 	const state = gapFixture();
-	assert.equal(state.tasks.length, 1);
-	state.tasks[0].finish({ innerGap: 8, outerGap: 8 });
+	assert.deepEqual(state.manager.raycastGaps, { innerGap: 8, outerGap: 8 });
+	state.snapshot.gaps = { innerGap: 12, outerGap: 16 };
 	state.changed(['/home/test/Library/Application Support/unrelated/file']);
-	assert.equal(state.tasks.length, 1);
-	state.changed(['/home/test/Library/Application Support/com.raycast.macos/cloud-sync/settings-snapshots/new.json']);
-	assert.equal(state.tasks.length, 2);
-	state.tasks[1].finish({ innerGap: 12, outerGap: 16 });
+	assert.deepEqual(state.manager.raycastGaps, { innerGap: 8, outerGap: 8 });
+	state.changed([`${snapshotDir}/new.json`]);
 	assert.deepEqual(state.manager.raycastGaps, { innerGap: 12, outerGap: 16 });
+	state.snapshot.gaps = { innerGap: 20, outerGap: 4 };
 	state.changed(['/home/test/Library/Application Support'], [['mustScanSubDirs']]);
-	assert.equal(state.tasks.length, 3);
+	assert.deepEqual(state.manager.raycastGaps, { innerGap: 20, outerGap: 4 });
 	state.manager.stop();
 	assert.equal(state.destroyed(), true);
-	assert.equal(state.tasks[2].terminated, true);
 });
 
-test('snapshot changes during a refresh are coalesced and retried after failure', () => {
+test('a failed gap refresh keeps the previous gaps, warns once, and recovers', () => {
 	const state = gapFixture();
-	const snapshotDir = '/home/test/Library/Application Support/com.raycast.macos/cloud-sync/settings-snapshots';
-	state.changed([snapshotDir]);
+	state.snapshot.gaps = { innerGap: 10, outerGap: 11 };
 	state.changed([`${snapshotDir}/new.json`]);
-	assert.equal(state.tasks.length, 1);
+	state.snapshot.broken = true;
 	const originalWarn = console.warn;
 	const warnings = [];
 	console.warn = message => warnings.push(message);
 	try {
-		state.tasks[0].finish(null, 1);
-		assert.match(warnings[0], /helper failed/);
+		state.changed([`${snapshotDir}/new.json`]);
+		state.changed([`${snapshotDir}/new.json`]);
 	} finally {
 		console.warn = originalWarn;
 	}
-	assert.equal(state.tasks.length, 2);
-	state.tasks[1].finish({ innerGap: 10, outerGap: 11 });
+	assert.equal(warnings.length, 1);
+	assert.match(warnings[0], /Could not refresh Raycast gaps/);
 	assert.deepEqual(state.manager.raycastGaps, { innerGap: 10, outerGap: 11 });
+	state.snapshot.broken = false;
+	state.snapshot.gaps = { innerGap: 6, outerGap: 7 };
+	state.changed([`${snapshotDir}/new.json`]);
+	assert.deepEqual(state.manager.raycastGaps, { innerGap: 6, outerGap: 7 });
 	state.manager.stop();
 });
 
-test('stopping cancels queued gap refreshes and ignores stale completions', () => {
+test('invalid gap values are rejected and stopping ignores later snapshot changes', () => {
 	const state = gapFixture();
-	state.changed(['/home/test/Library/Application Support/com.raycast.macos']);
+	const originalWarn = console.warn;
+	console.warn = () => {};
+	try {
+		state.snapshot.gaps = { innerGap: -1, outerGap: 8 };
+		state.changed([`${snapshotDir}/new.json`]);
+		assert.deepEqual(state.manager.raycastGaps, { innerGap: 8, outerGap: 8 });
+	} finally {
+		console.warn = originalWarn;
+	}
 	state.manager.stop();
-	state.tasks[0].finish({ innerGap: 20, outerGap: 20 });
-	assert.equal(state.tasks.length, 1);
+	state.snapshot.gaps = { innerGap: 20, outerGap: 20 };
+	state.changed([`${snapshotDir}/new.json`]);
 	assert.deepEqual(state.manager.raycastGaps, { innerGap: 8, outerGap: 8 });
+});
+
+test('one window filter places new layout-app windows after a short settle and ignores other apps', () => {
+	const state = gapFixture();
+	state.screens.splice(1);
+	globalThis.hs.screen.primary = () => state.screens[0];
+	assert.deepEqual(Object.keys(state.filterListeners).sort(), ['rules', 'windowCreated', 'windowMoved']);
+	const messages = { ...state.window, title: 'Kathryn' };
+	messages.application = { name: 'Messages', bundleID: 'com.apple.MobileSMS', isRunning: true, allWindows: [messages], mainWindow: messages };
+	const stranger = { ...state.window, title: 'Doc', frame: { x: 0, y: 0, w: 100, h: 100 } };
+	stranger.application = { name: 'NoLayoutApp', bundleID: 'com.example.none', isRunning: true, allWindows: [stranger], mainWindow: stranger };
+	state.filterListeners.windowCreated(stranger, 'NoLayoutApp', 'windowCreated');
+	state.filterListeners.windowCreated(null, null, 'windowCreated');
+	state.filterListeners.windowCreated(messages, 'Messages', 'windowCreated');
+	state.flush();
+	assert.deepEqual(messages.frame, state.manager.layoutFrame(state.screens[0], sizes.halves.right));
+	assert.deepEqual(stranger.frame, { x: 0, y: 0, w: 100, h: 100 });
+	state.manager.stop();
+});
+
+test('window moves only re-snap terminal windows', () => {
+	const state = gapFixture();
+	const snapped = [];
+	state.manager.moveWindowIfCloseToPreset = window => snapped.push(window.application.name);
+	const rex = { ...state.window, application: { name: 'Rex', isRunning: true } };
+	const code = { ...state.window, application: { name: 'Code', isRunning: true } };
+	state.filterListeners.windowMoved(code, 'Code', 'windowMoved');
+	state.filterListeners.windowMoved(rex, 'Rex', 'windowMoved');
+	assert.deepEqual(snapped, ['Rex']);
+	state.manager.stop();
+});
+
+test('stopping removes the window listeners and cancels pending created-window work', () => {
+	const state = gapFixture();
+	state.screens.splice(1);
+	globalThis.hs.screen.primary = () => state.screens[0];
+	const messages = { ...state.window, title: 'Kathryn' };
+	messages.application = { name: 'Messages', bundleID: 'com.apple.MobileSMS', isRunning: true, allWindows: [messages], mainWindow: messages };
+	const before = { ...messages.frame };
+	const created = state.filterListeners.windowCreated;
+	created(messages, 'Messages', 'windowCreated');
+	state.manager.stop();
+	assert.equal(state.filterListeners.windowCreated, undefined);
+	assert.equal(state.filterListeners.windowMoved, undefined);
+	state.flush();
+	assert.deepEqual(messages.frame, before);
+	assert.equal(state.manager.start().windowFilter !== null, true);
+	state.manager.stop();
 });
 
 test('layout JSON resolves groups, monitor settings and size presets', () => {
@@ -464,6 +526,7 @@ test('browser, terminal and ignored-title lists come from the layouts file', () 
 	const [, secondaryScreen] = state.screens;
 	const window = { title: 'Updating Vivaldi', frame: { x: 0, y: 0, w: 100, h: 100 }, screen: secondaryScreen };
 	const app = { name: 'Vivaldi', bundleID: 'com.vivaldi.Vivaldi', isRunning: true, allWindows: [window], mainWindow: window };
-	manager.processCreatedWindow(app, { title: window.title });
+	window.application = app;
+	manager.processCreatedWindow(window);
 	assert.deepEqual(window.frame, { x: 0, y: 0, w: 100, h: 100 });
 });

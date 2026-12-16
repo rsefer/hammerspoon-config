@@ -2,22 +2,14 @@ import { setting, secondaryMonitorNames, deskLabels, matchesScreenIdentifier, ap
 import { sizes, gridWidth, gridHeight, type GridSize } from './window-sizes.js';
 import { loadLayoutFileSafely, type AppInfo, type Browser, type LayoutFile, type ScreenOptions, type SizeOptions, type WindowLayout } from './window-layout.js';
 import { initAlert } from './alerts.js';
+import { readRaycastGaps, raycastSnapshotDirectory } from './raycast-gaps.js';
 
 export default class SDCWindows {
 	currentDeskSetup: string;
-	appListener: ((app: HSApplication | null) => void) | null;
-	appTerminateListener: ((app: HSApplication | null) => void) | null;
-	watchedApps: Map<number, {
-		element: HSAXElement;
-		notifications: string[];
-		listener: (notification: string, element: HSAXElement) => void;
-	}>;
+	windowFilter: HSWindowFilter | null;
+	windowListeners: Partial<Record<HSWindowFilterEvent, (window: HSWindow | null, appName: string | null) => void>>;
 	raycastGaps: { innerGap: number; outerGap: number };
 	gapRefreshEnabled: boolean;
-	gapRefreshPending: boolean;
-	gapRefreshQueued: boolean;
-	gapRefreshGeneration: number;
-	gapRefreshTask: HSTask | null;
 	gapWatcher: HSPathWatcher | null;
 	layoutsWatcher: HSPathWatcher | null;
 	lastGapRefreshError: string | null;
@@ -31,18 +23,13 @@ export default class SDCWindows {
 
 	constructor(layoutFile: LayoutFile | null = loadLayoutFileSafely()) {
 		this.currentDeskSetup = setting('deskSetup');
-		this.appListener = null;
-		this.appTerminateListener = null;
-		this.watchedApps = new Map();
+		this.windowFilter = null;
+		this.windowListeners = {};
 		this.raycastGaps = {
 			innerGap: setting('innerGap') ?? setting('windowGap'),
 			outerGap: setting('outerGap') ?? setting('windowGap')
 		};
 		this.gapRefreshEnabled = false;
-		this.gapRefreshPending = false;
-		this.gapRefreshQueued = false;
-		this.gapRefreshGeneration = 0;
-		this.gapRefreshTask = null;
 		this.gapWatcher = null;
 		this.layoutsWatcher = null;
 		this.lastGapRefreshError = null;
@@ -76,7 +63,6 @@ export default class SDCWindows {
 		const monitorsChanged = JSON.stringify(layoutFile.monitors) !== JSON.stringify(this.monitors);
 		this.applyLayoutFile(layoutFile);
 		console.log('[SDCWindows] Reloaded window layouts');
-		hs.application.runningApplications().forEach(app => this.watchApp(app));
 		// Monitor changes can change the detected desk setup; resetting is otherwise enough.
 		const deskSetup = detectDeskSetup();
 		if (monitorsChanged && deskSetup !== this.currentDeskSetup) this.setDeskSetup(deskSetup);
@@ -165,68 +151,16 @@ export default class SDCWindows {
 		return new HSRect(x + left, y + top, width - left - right, height - top - bottom);
 	}
 
+	// Reads Raycast's gaps in-process (a few KB of JSON); a failure keeps the previous gaps and is logged once.
 	refreshRaycastGaps() {
 		if (!this.gapRefreshEnabled) return;
-		if (this.gapRefreshPending) {
-			this.gapRefreshQueued = true;
-			return;
-		}
-
-		const generation = this.gapRefreshGeneration;
-		const helperPath = `${hs.appinfo.configDir}/compiled/lib/external/raycast-window-gaps.js`;
-		const homePath = hs.fs.homeDirectory();
-		const nodePath = `${homePath}/.local/share/fnm/aliases/default/bin`;
-		const inheritedPath = hs.appinfo.environment.PATH || '/usr/bin:/bin:/usr/sbin:/sbin';
-		const environment = {
-			HOME: homePath,
-			PATH: [nodePath, '/opt/homebrew/bin', '/usr/local/bin', inheritedPath].join(':')
-		};
-		let stdout = '';
-		let stderr = '';
-
 		try {
-			this.gapRefreshPending = true;
-			this.gapRefreshTask = hs.task.create(
-				'/usr/bin/env',
-				['node', helperPath, '--json'],
-				(exitCode, reason) => {
-					if (generation !== this.gapRefreshGeneration) return;
-					this.gapRefreshTask = null;
-					this.gapRefreshPending = false;
-					if (!this.gapRefreshEnabled) return;
-
-					try {
-						if (exitCode !== 0) {
-							this.logGapRefreshError(stderr.trim() || `helper exited with ${reason}`);
-							return;
-						}
-						const gaps = JSON.parse(stdout) as { innerGap: number; outerGap: number };
-						if (!Number.isFinite(gaps.innerGap) || !Number.isFinite(gaps.outerGap) || gaps.innerGap < 0 || gaps.outerGap < 0) {
-							throw new Error('helper returned invalid gap values');
-						}
-						const changed = gaps.innerGap !== this.raycastGaps.innerGap || gaps.outerGap !== this.raycastGaps.outerGap;
-						this.raycastGaps = { innerGap: gaps.innerGap, outerGap: gaps.outerGap };
-						this.lastGapRefreshError = null;
-						if (changed) this.resetAllApps(false);
-					} catch (error) {
-						this.logGapRefreshError(error instanceof Error ? error.message : String(error));
-					} finally {
-						if (this.gapRefreshQueued) {
-							this.gapRefreshQueued = false;
-							this.refreshRaycastGaps();
-						}
-					}
-				},
-				environment,
-				(stream, output) => {
-					if (stream === 'stdout') stdout += output;
-					else stderr += output;
-				}
-			);
-			this.gapRefreshTask.start();
+			const gaps = readRaycastGaps();
+			const changed = gaps.innerGap !== this.raycastGaps.innerGap || gaps.outerGap !== this.raycastGaps.outerGap;
+			this.raycastGaps = gaps;
+			this.lastGapRefreshError = null;
+			if (changed) this.resetAllApps(false);
 		} catch (error) {
-			this.gapRefreshPending = false;
-			this.gapRefreshTask = null;
 			this.logGapRefreshError(error instanceof Error ? error.message : String(error));
 		}
 	}
@@ -323,47 +257,42 @@ export default class SDCWindows {
 		});
 	}
 
-	processCreatedWindow(app: HSApplication | null, element: HSAXElement | null) {
-		if (!app || !app.isRunning) return;
-		const title = element && element.title;
-		const window = app.allWindows.find(candidate => candidate.title === title) || app.mainWindow;
-		if (!window || this.ignoreTitles.includes(window.title ?? '')) return;
+	applyLayoutTo(window: HSWindow, app: HSApplication) {
+		const layout = this.layoutForApp(app);
+		if (layout) this.placeWindow(window, this.chooseScreen(layout.screens), this.chooseSize(layout.sizes));
+	}
+
+	processCreatedWindow(window: HSWindow | null) {
+		const app = window?.application;
+		if (!window || !app || !app.isRunning || !this.layoutForApp(app)) return;
+		if (this.ignoreTitles.includes(window.title ?? '')) return;
 
 		const browser = this.browsers.find(item => item.name === app.name || item.bundleID === app.bundleID);
 		if (browser) {
 			if (browser.ignoreWindowTitles && browser.ignoreWindowTitles.includes(window.title ?? '')) return;
-			const layout = this.layoutForApp(app);
-			if (layout) this.placeWindow(window, this.chooseScreen(layout.screens), this.chooseSize(layout.sizes));
+			this.applyLayoutTo(window, app);
 			return;
 		}
 
 		if (app.name === 'Messages' || app.bundleID === 'com.apple.MobileSMS') {
-			const layout = this.layoutForApp(app);
-			if (layout) this.placeWindow(window, this.chooseScreen(layout.screens), this.chooseSize(layout.sizes));
+			this.applyLayoutTo(window, app);
 			return;
 		}
 
 		if (['TextEdit', 'Obsidian'].includes(app.name ?? '')) {
-			if (app.allWindows.length === 1 && window.title !== 'Open') {
-				const layout = this.layoutForApp(app);
-				if (layout) this.placeWindow(window, this.chooseScreen(layout.screens), this.chooseSize(layout.sizes));
-			}
+			if (app.allWindows.length === 1 && window.title !== 'Open') this.applyLayoutTo(window, app);
 			return;
 		}
 
 		if (this.isTerminalApp(app)) {
-			if (window.title?.includes('⌥⌘1')) {
-				const layout = this.layoutForApp(app);
-				if (layout) this.placeWindow(window, this.chooseScreen(layout.screens), this.chooseSize(layout.sizes));
-			}
+			if (window.title?.includes('⌥⌘1')) this.applyLayoutTo(window, app);
 			this.moveWindowIfCloseToPreset(window);
 		}
 	}
 
-	processTerminalMove(app: HSApplication | null, element: HSAXElement | null) {
-		if (!app || !app.isRunning) return;
-		const window = app.allWindows.find(candidate => candidate.title === (element && element.title)) || app.mainWindow;
-		if (!window) return;
+	processTerminalMove(window: HSWindow | null) {
+		const app = window?.application;
+		if (!window || !app || !app.isRunning || !this.isTerminalApp(app)) return;
 		this.moveWindowIfCloseToPreset(window);
 
 		if (app.name !== setting('terminalAppName')) return;
@@ -382,45 +311,6 @@ export default class SDCWindows {
 	moveWindowIfCloseToPreset(window: HSWindow) {
 		const size = this.closestPresetSize(window);
 		if (size) this.placeWindow(window, window.screen, size);
-	}
-
-	watchApp(app: HSApplication | null, retries = 2) {
-		if (!app || this.watchedApps.has(app.pid) || !this.layoutForApp(app)) return;
-		const element = app.axElement();
-		if (!element) return;
-
-		const notifications = [hs.ax.notificationTypes.windowCreated];
-		const isTerminal = this.isTerminalApp(app);
-		if (isTerminal) notifications.push(hs.ax.notificationTypes.windowMoved);
-		const listener = (notification: string, windowElement: HSAXElement) => {
-			if (notification === hs.ax.notificationTypes.windowCreated) {
-				hs.timer.doAfter(0.2, () => this.processCreatedWindow(app, windowElement));
-			} else if (notification === hs.ax.notificationTypes.windowMoved && isTerminal) {
-				hs.timer.doAfter(0.2, () => this.processTerminalMove(app, windowElement));
-			}
-		};
-
-		try {
-			hs.ax.on(element, notifications, listener);
-			this.watchedApps.set(app.pid, { element, notifications, listener });
-		} catch (error) {
-			// Apps that are still launching (or briefly unresponsive) fail with kAXErrorCannotComplete; try again shortly.
-			if (retries > 0) {
-				hs.timer.doAfter(2, () => {
-					if (app.isRunning) this.watchApp(app, retries - 1);
-				});
-				return;
-			}
-			console.warn(`[SDCWindows] Could not watch ${app.name}: ${error instanceof Error ? error.message : String(error)}`);
-		}
-	}
-
-	unwatchApp(app: HSApplication | null) {
-		if (!app) return;
-		const watcher = this.watchedApps.get(app.pid);
-		if (!watcher) return;
-		hs.ax.off(watcher.element, watcher.notifications, watcher.listener);
-		this.watchedApps.delete(app.pid);
 	}
 
 	resetAllApps(showAlert = true) {
@@ -452,12 +342,43 @@ export default class SDCWindows {
 		this.resetAllApps();
 	}
 
+	// One window filter replaces per-app Accessibility watchers: it covers every app (including ones launched later or
+	// added to the layouts file), and reports moves only once a window has stopped changing.
+	watchWindows() {
+		const filter = hs.windowfilter.create({ default: {} });
+		if (!filter) {
+			console.warn('[SDCWindows] Could not create the window filter; new windows will not be placed automatically');
+			return;
+		}
+		const created = (window: HSWindow | null) => {
+			if (!window || !this.layoutForApp(window.application)) return;
+			// Titles (used for terminal and TextEdit rules) can settle just after creation.
+			hs.timer.doAfter(0.2, () => {
+				if (this.windowFilter === filter) this.processCreatedWindow(window);
+			});
+		};
+		const moved = (window: HSWindow | null) => {
+			if (window && this.windowFilter === filter) this.processTerminalMove(window);
+		};
+		filter.on('windowCreated', created);
+		filter.on('windowMoved', moved);
+		this.windowListeners = { windowCreated: created, windowMoved: moved };
+		this.windowFilter = filter;
+	}
+
+	unwatchWindows() {
+		for (const [event, listener] of Object.entries(this.windowListeners)) {
+			this.windowFilter?.off(event as HSWindowFilterEvent, listener);
+		}
+		this.windowListeners = {};
+		this.windowFilter = null;
+	}
+
 	start() {
-		if (this.appListener) return this;
+		if (this.windowFilter) return this;
 		this.gapRefreshEnabled = true;
-		this.gapRefreshGeneration += 1;
 		const supportDir = `${hs.fs.homeDirectory()}/Library/Application Support`;
-		const snapshotDir = `${supportDir}/com.raycast.macos/cloud-sync/settings-snapshots`;
+		const snapshotDir = raycastSnapshotDirectory();
 		try {
 			this.gapWatcher = hs.fs.createPathWatcher(supportDir);
 			this.gapWatcher.setCallback((paths, flags) => {
@@ -472,34 +393,20 @@ export default class SDCWindows {
 		}
 		this.refreshRaycastGaps();
 		this.watchLayouts();
-		this.appListener = app => this.watchApp(app);
-		this.appTerminateListener = app => this.unwatchApp(app);
-		hs.application.on('didLaunch', this.appListener);
-		hs.application.on('didTerminate', this.appTerminateListener);
-		hs.application.runningApplications().forEach(app => this.watchApp(app));
+		this.watchWindows();
 		this.resetAllApps(false);
 		return this;
 	}
 
 	stop() {
 		this.gapRefreshEnabled = false;
-		this.gapRefreshGeneration += 1;
 		for (const timer of this.pendingPlacements.values()) timer.stop();
 		this.pendingPlacements.clear();
 		if (this.gapWatcher) this.gapWatcher.destroy();
 		if (this.layoutsWatcher) this.layoutsWatcher.destroy();
-		if (this.gapRefreshTask) this.gapRefreshTask.terminate();
 		this.gapWatcher = null;
 		this.layoutsWatcher = null;
-		this.gapRefreshTask = null;
-		this.gapRefreshPending = false;
-		this.gapRefreshQueued = false;
-		if (this.appListener) hs.application.off('didLaunch', this.appListener);
-		if (this.appTerminateListener) hs.application.off('didTerminate', this.appTerminateListener);
-		for (const app of hs.application.runningApplications()) this.unwatchApp(app);
-		this.appListener = null;
-		this.appTerminateListener = null;
-		this.watchedApps.clear();
+		this.unwatchWindows();
 		return this;
 	}
 }
