@@ -1,21 +1,12 @@
-import { setting } from './defaults.js';
+import { debounce } from './debounce.js';
+import { displaySettleDelay, setting } from './defaults.js';
 
 type PowerEvent = Parameters<typeof hs.power.on>[0];
 
-// Displays re-enumerate for a few seconds after wake or unlock; placing windows sooner often lands on a stale layout.
-const refreshDelay = 3;
-
 export function startPowerEvents(refreshLayout: () => void) {
-	let refreshTimer: HSTimer | null = null;
 	let mutedDeviceUID: string | null = null;
-
-	const scheduleRefresh = () => {
-		refreshTimer?.stop();
-		refreshTimer = hs.timer.doAfter(refreshDelay, () => {
-			refreshTimer = null;
-			refreshLayout();
-		});
-	};
+	const refresh = debounce(refreshLayout, displaySettleDelay);
+	const scheduleRefresh = () => refresh.call();
 
 	const muteOutput = () => {
 		if (!setting('muteOnLock') || mutedDeviceUID) return;
@@ -55,7 +46,6 @@ export function startPowerEvents(refreshLayout: () => void) {
 
 	return () => {
 		for (const [event, listener] of registered) hs.power.off(event, listener);
-		refreshTimer?.stop();
-		refreshTimer = null;
+		refresh.cancel();
 	};
 }

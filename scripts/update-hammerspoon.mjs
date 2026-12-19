@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,6 +14,7 @@ const args = process.argv.slice(2);
 const includePre = args.includes('--pre');
 const force = args.includes('--force');
 const skipBuild = args.includes('--skip-build');
+const allowTeamChange = args.includes('--allow-team-change');
 const requested = args.find(arg => !arg.startsWith('--'));
 
 function run(cmd, cmdArgs, options = {}) {
@@ -27,9 +28,17 @@ function run(cmd, cmdArgs, options = {}) {
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+// GITHUB_TOKEN, else the token of a logged-in `gh`, else anonymous (60 requests an hour).
+function githubToken() {
+	if (process.env.GITHUB_TOKEN) return process.env.GITHUB_TOKEN;
+	const result = spawnSync('gh', ['auth', 'token'], { encoding: 'utf8' });
+	return result.status === 0 ? result.stdout.trim() : '';
+}
+
 async function fetchRelease() {
 	const headers = { Accept: 'application/vnd.github+json' };
-	if (process.env.GITHUB_TOKEN) headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
+	const token = githubToken();
+	if (token) headers.Authorization = `Bearer ${token}`;
 	let url = `https://api.github.com/repos/${repo}/releases/latest`;
 	if (requested) url = `https://api.github.com/repos/${repo}/releases/tags/${requested}`;
 	else if (includePre) url = `https://api.github.com/repos/${repo}/releases?per_page=1`;
@@ -44,6 +53,12 @@ function installedVersion() {
 	if (!existsSync(plist)) return null;
 	const result = run('/usr/libexec/PlistBuddy', ['-c', 'Print :CFBundleShortVersionString', plist], { allowFailure: true });
 	return result.status === 0 ? result.stdout.trim() : null;
+}
+
+// The signing team of an app bundle, from `codesign -dv` (which prints to stderr).
+function teamIdentifier(app) {
+	const result = run('codesign', ['-dv', app], { allowFailure: true });
+	return /^TeamIdentifier=(.+)$/m.exec(result.stderr ?? '')?.[1] ?? null;
 }
 
 async function quitApp() {
@@ -96,9 +111,31 @@ if (current === version && !force) {
 		const verify = run('codesign', ['--verify', '--deep', '--strict', newApp], { allowFailure: true });
 		if (verify.status !== 0) throw new Error(`Code signature check failed: ${verify.stderr.trim()}`);
 
+		// A valid signature only proves the zip is signed by someone; the installed app tells us who we trust.
+		const newTeam = teamIdentifier(newApp);
+		const oldTeam = existsSync(appPath) ? teamIdentifier(appPath) : null;
+		if (oldTeam && newTeam !== oldTeam && !allowTeamChange) {
+			throw new Error(`The new app is signed by team ${newTeam ?? 'unknown'}, not the installed app's ${oldTeam}. Use --allow-team-change if that is expected.`);
+		}
+		console.log(`[update] Signed by team ${newTeam ?? 'unknown'}${oldTeam ? (newTeam === oldTeam ? ' (matches installed)' : ' (changed, allowed)') : ''}.`);
+
+		// Copy next to the destination first (same volume) so a failed copy never costs us the working app,
+		// then swap by renaming and keep the old app until the new one is in place.
+		const staged = `/Applications/.${appName}.new.app`;
+		const backup = `/Applications/.${appName}.old.app`;
+		await rm(staged, { recursive: true, force: true });
+		await rm(backup, { recursive: true, force: true });
+		run('ditto', [newApp, staged]);
 		await quitApp();
-		await rm(appPath, { recursive: true, force: true });
-		run('ditto', [newApp, appPath]);
+		const hadApp = existsSync(appPath);
+		if (hadApp) await rename(appPath, backup);
+		try {
+			await rename(staged, appPath);
+		} catch (error) {
+			if (hadApp) await rename(backup, appPath);
+			throw error;
+		}
+		await rm(backup, { recursive: true, force: true });
 		console.log(`[update] Installed ${appPath}`);
 	} finally {
 		await rm(tmp, { recursive: true, force: true });

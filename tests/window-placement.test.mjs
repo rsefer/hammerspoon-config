@@ -19,7 +19,8 @@ const testMonitors = {
 const testLists = {
 	browsers: [{ name: 'Safari', bundleID: 'com.apple.Safari', ignoreWindowTitles: ['Updating'] }],
 	terminals: [{ name: 'Terminal', bundleID: 'com.apple.Terminal' }],
-	ignoreTitles: ['MenuBarCover']
+	ignoreTitles: ['MenuBarCover'],
+	windowRules: []
 };
 
 function fixture(rejections = 1) {
@@ -34,7 +35,7 @@ function fixture(rejections = 1) {
 	};
 	globalThis.hs = {
 		userdefaults: { get: () => null },
-		fs: { read: () => readFileSync(new URL('../../../config/layouts.json', import.meta.url), 'utf8') },
+		fs: { read: () => readFileSync(new URL('./fixtures/layouts.json', import.meta.url), 'utf8') },
 		screen: { all: () => screens, primary: () => screens[0] },
 		timer: {
 			doAfter(delay, callback) {
@@ -85,7 +86,7 @@ test('desk setup detects an additional display even when its ID is not configure
 test('apps target the RTKFHD display by name in laptop-with-side setup', () => {
 	const state = fixture(0);
 	state.screens[1].name = 'RTKFHD';
-	globalThis.hs.userdefaults.get = key => key === 'deskSetup' ? 'laptopWithSide' : null;
+	state.manager.currentDeskSetup = 'laptopWithSide';
 	const codeLayout = state.manager.windowLayout.find(layout => layout.apps.includes('Code'));
 	assert.equal(state.manager.chooseScreen(codeLayout.screens), state.screens[1]);
 });
@@ -220,7 +221,7 @@ test('disconnection, app termination, and stop cancel corrections', () => {
 
 const snapshotDir = '/home/test/Library/Application Support/com.raycast.macos/cloud-sync/settings-snapshots';
 
-function gapFixture() {
+function gapFixture(watchedPath = snapshotDir) {
 	const state = fixture(0);
 	const snapshot = { gaps: { innerGap: 8, outerGap: 8 }, broken: false };
 	const snapshotJSON = gaps => JSON.stringify({
@@ -249,10 +250,10 @@ function gapFixture() {
 			return readLayouts(path);
 		},
 		list: path => path === snapshotDir ? ['old.json', 'new.json', 'notes.txt'] : null,
-		attributes: path => ({ modificationDate: path.endsWith('new.json') ? 200 : 100 }),
+		attributes: path => path.startsWith(watchedPath) || watchedPath.startsWith(path) ? { modificationDate: path.endsWith('new.json') ? 200 : 100 } : null,
 		createPathWatcher(path) {
 			if (path === '~/dotfiles/config') return layoutsWatcher;
-			assert.equal(path, '/home/test/Library/Application Support');
+			assert.equal(path, watchedPath);
 			return watcher;
 		}
 	};
@@ -287,7 +288,7 @@ test('the newest Raycast snapshot sets the gaps, and only relevant changes re-re
 	state.changed([`${snapshotDir}/new.json`]);
 	assert.deepEqual(state.manager.raycastGaps, { innerGap: 12, outerGap: 16 });
 	state.snapshot.gaps = { innerGap: 20, outerGap: 4 };
-	state.changed(['/home/test/Library/Application Support'], [['mustScanSubDirs']]);
+	state.changed([snapshotDir], [['mustScanSubDirs']]);
 	assert.deepEqual(state.manager.raycastGaps, { innerGap: 20, outerGap: 4 });
 	state.manager.stop();
 	assert.equal(state.destroyed(), true);
@@ -529,4 +530,171 @@ test('browser, terminal and ignored-title lists come from the layouts file', () 
 	window.application = app;
 	manager.processCreatedWindow(window);
 	assert.deepEqual(window.frame, { x: 0, y: 0, w: 100, h: 100 });
+});
+
+function createdWindow(state, app, title, siblings = 0) {
+	const window = { ...state.window, title };
+	window.application = { isRunning: true, mainWindow: window, ...app, allWindows: [window, ...Array(siblings).fill({})] };
+	return window;
+}
+
+test('window rules limit which new windows are placed', () => {
+	const state = fixture(0);
+	state.screens.splice(1);
+	globalThis.hs.screen.primary = () => state.screens[0];
+	const textEdit = { name: 'TextEdit', bundleID: 'com.apple.TextEdit' };
+	const expected = state.manager.layoutFrame(state.screens[0], sizes.halves.right);
+	const original = { ...state.window.frame };
+
+	for (const [title, siblings] of [['Open', 0], ['Untitled', 1]]) {
+		const window = createdWindow(state, textEdit, title, siblings);
+		state.manager.processCreatedWindow(window);
+		assert.deepEqual(window.frame, original, `${title} with ${siblings} other windows is left alone`);
+	}
+	const window = createdWindow(state, textEdit, 'Untitled');
+	state.manager.processCreatedWindow(window);
+	assert.deepEqual(window.frame, expected);
+
+	const code = createdWindow(state, { name: 'Code', bundleID: 'com.microsoft.VSCode' }, 'main.ts');
+	state.manager.processCreatedWindow(code);
+	assert.deepEqual(code.frame, original, 'apps without a rule are only placed on reset');
+});
+
+test('terminal rules place titled windows and snap windows near a preset', () => {
+	const state = fixture(0);
+	state.screens.splice(1);
+	globalThis.hs.screen.primary = () => state.screens[0];
+	const snapped = [];
+	state.manager.moveWindowIfCloseToPreset = window => snapped.push(window.title);
+	const ghostty = { name: 'Ghostty', bundleID: 'com.mitchellh.ghostty' };
+	const plain = createdWindow(state, ghostty, 'zsh');
+	state.manager.processCreatedWindow(plain);
+	assert.equal(plain.frame.w, 1000, 'a terminal window without the marker title is not placed');
+	const marked = createdWindow(state, ghostty, 'build ⌥⌘1');
+	state.manager.processCreatedWindow(marked);
+	assert.deepEqual(marked.frame, state.manager.layoutFrame(state.screens[0], sizes.halves.right));
+	assert.deepEqual(snapped, ['zsh', 'build ⌥⌘1']);
+});
+
+test('Terminal font size follows the layouts file and the target display', () => {
+	const state = fixture(0);
+	const scripts = [];
+	globalThis.hs.osascript = { applescript: script => scripts.push(script) };
+	const terminal = { name: 'Terminal', bundleID: 'com.apple.Terminal' };
+	state.screens[1].name = 'RTKFHD';
+	const window = createdWindow(state, terminal, 'bash');
+	state.manager.placeWindow(window, state.screens[1], sizes.full);
+	state.manager.placeWindow(window, state.screens[0], sizes.full);
+	state.manager.placeWindow(createdWindow(state, { name: 'Ghostty', bundleID: 'com.mitchellh.ghostty' }, 'zsh'), state.screens[0], sizes.full);
+	assert.deepEqual(scripts, [
+		'tell application "Terminal" to set the font size of window 1 to 20',
+		'tell application "Terminal" to set the font size of window 1 to 14'
+	]);
+});
+
+test('layout JSON validates window rules and terminal font sizes', () => {
+	fixture(0);
+	const parse = (windowRules, terminals = testLists.terminals) => parseLayoutFile(JSON.stringify({
+		monitors: testMonitors, ...testLists, terminals, windowRules, appGroups: []
+	}));
+	assert.deepEqual(parse([{ apps: ['$terminals'], titleContains: 'x' }]).windowRules, [
+		{ apps: ['com.apple.Terminal', 'Terminal'], firstWindowOnly: false, ignoreTitles: [], titleContains: 'x', snapToPreset: false }
+	]);
+	assert.throws(() => parseLayoutFile(JSON.stringify({ monitors: testMonitors, ...testLists, windowRules: undefined, appGroups: [] })), /"windowRules"/);
+	assert.throws(() => parse([{ apps: ['$nope'] }]), /unknown group/);
+	assert.throws(() => parse([{ apps: [], firstWindowOnly: 'yes' }]), /firstWindowOnly/);
+	assert.throws(() => parse([{ apps: [], ignoreTitles: 'Open' }]), /ignoreTitles/);
+	assert.throws(() => parse([{ apps: [], titleContains: 3 }]), /titleContains/);
+	assert.throws(() => parse([{ apps: [], snapToPreset: 1 }]), /snapToPreset/);
+	assert.throws(() => parse([], [{ name: 'Terminal', bundleID: 'a', fontSize: { default: 14 } }]), /fontSize/);
+	assert.deepEqual(parse([], [{ name: 'Terminal', bundleID: 'a', fontSize: { default: 14, tertiary: 20 } }]).terminals[0].fontSize, { default: 14, tertiary: 20 });
+});
+
+test('the manager owns the desk setup and ignores the user default after startup', () => {
+	const state = fixture(0);
+	assert.equal(new SDCWindows(null, 'desk').currentDeskSetup, 'desk');
+	globalThis.hs.userdefaults.get = key => key === 'deskSetup' ? 'desk' : null;
+	const layout = state.manager.windowLayout.find(item => item.apps.includes('Code'));
+	assert.deepEqual(state.manager.chooseSize(layout.sizes), sizes.full);
+	state.manager.currentDeskSetup = 'desk';
+	assert.deepEqual(state.manager.chooseSize(layout.sizes), sizes.halves.right);
+});
+
+test('display changes settle before the layout is re-applied', () => {
+	const { debounce } = require('../compiled/lib/debounce.js');
+	const state = fixture(0);
+	const timers = [];
+	globalThis.hs.timer.doAfter = (delay, callback) => {
+		const timer = { delay, callback, stopped: false, stop() { this.stopped = true; } };
+		timers.push(timer);
+		return timer;
+	};
+	let calls = 0;
+	const change = debounce(() => calls++, 3);
+	change.call();
+	change.call();
+	change.call();
+	assert.deepEqual(timers.map(timer => timer.stopped), [true, true, false]);
+	assert.equal(timers[2].delay, 3);
+	timers[2].callback();
+	assert.equal(calls, 1);
+	change.call();
+	change.cancel();
+	assert.equal(timers.at(-1).stopped, true);
+	assert.equal(calls, 1);
+
+	const resets = [];
+	state.manager.resetAllApps = () => resets.push('reset');
+	state.manager.setDeskSetup = value => resets.push(value);
+	state.manager.handleDisplayChange();
+	assert.deepEqual(resets, ['laptopWithSide'], 'a different setup is switched to');
+	resets.length = 0;
+	state.manager.currentDeskSetup = 'laptopWithSide';
+	state.manager.handleDisplayChange();
+	assert.deepEqual(resets, ['reset'], 'the same setup is re-applied');
+	state.screens[1].name = 'Studio Display';
+	state.manager.handleDisplayChange();
+	assert.deepEqual(resets, ['reset', 'desk']);
+});
+
+test('the Raycast watcher follows the nearest existing folder down to the snapshots', () => {
+	const supportDir = '/home/test/Library/Application Support';
+	const raycastDir = `${supportDir}/com.raycast.macos`;
+	const state = fixture(0);
+	const existing = new Set([supportDir]);
+	const watchers = [];
+	globalThis.hs.fs = {
+		homeDirectory: () => '/home/test',
+		read: () => null,
+		list: path => path === snapshotDir ? ['new.json'] : null,
+		attributes: path => existing.has(path) ? { modificationDate: 1 } : null,
+		createPathWatcher(path) {
+			const watcher = { path, destroyed: false, setCallback(fn) { this.callback = fn; return this; }, start() { return this; }, destroy() { this.destroyed = true; } };
+			watchers.push(watcher);
+			return watcher;
+		}
+	};
+	const warn = console.warn;
+	console.warn = () => {};
+	try {
+		state.manager.gapRefreshEnabled = true;
+		state.manager.watchRaycastSnapshots();
+		state.manager.watchRaycastSnapshots();
+		assert.deepEqual(watchers.map(watcher => watcher.path), [supportDir], 'one watcher while Raycast has no folder');
+
+		existing.add(raycastDir);
+		watchers[0].callback([raycastDir], [[]]);
+		assert.deepEqual(watchers.map(watcher => watcher.path), [supportDir, raycastDir]);
+		assert.equal(watchers[0].destroyed, true);
+
+		for (const path of [`${raycastDir}/cloud-sync`, snapshotDir]) existing.add(path);
+		watchers[1].callback([`${raycastDir}/cloud-sync`], [[]]);
+		assert.deepEqual(watchers.map(watcher => watcher.path).at(-1), snapshotDir);
+		assert.equal(watchers[1].destroyed, true);
+		assert.equal(watchers.filter(watcher => !watcher.destroyed).length, 1);
+	} finally {
+		console.warn = warn;
+	}
+	state.manager.stop();
+	assert.equal(watchers.every(watcher => watcher.destroyed), true);
 });

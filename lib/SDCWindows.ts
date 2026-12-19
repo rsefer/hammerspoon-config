@@ -1,8 +1,12 @@
 import { setting, secondaryMonitorNames, deskLabels, matchesScreenIdentifier, applyMonitors, detectDeskSetup, type Monitors } from './defaults.js';
 import { sizes, gridWidth, gridHeight, type GridSize } from './window-sizes.js';
-import { loadLayoutFileSafely, type AppInfo, type Browser, type LayoutFile, type ScreenOptions, type SizeOptions, type WindowLayout } from './window-layout.js';
+import { loadLayoutFileSafely, type Browser, type LayoutFile, type ScreenOptions, type SizeOptions, type Terminal, type WindowLayout, type WindowRule } from './window-layout.js';
 import { initAlert } from './alerts.js';
 import { readRaycastGaps, raycastSnapshotDirectory } from './raycast-gaps.js';
+
+function matchesApp(names: string[], app: { name?: string | null; bundleID?: string | null }) {
+	return names.some(name => name === app.name || name === app.bundleID);
+}
 
 export default class SDCWindows {
 	currentDeskSetup: string;
@@ -11,6 +15,7 @@ export default class SDCWindows {
 	raycastGaps: { innerGap: number; outerGap: number };
 	gapRefreshEnabled: boolean;
 	gapWatcher: HSPathWatcher | null;
+	gapWatchTarget: string | null;
 	layoutsWatcher: HSPathWatcher | null;
 	lastGapRefreshError: string | null;
 	pendingPlacements: Map<string, HSTimer>;
@@ -18,11 +23,13 @@ export default class SDCWindows {
 	windowLayout: WindowLayout[];
 	monitors: Monitors | null;
 	browsers: Browser[];
-	terminals: AppInfo[];
+	terminals: Terminal[];
+	windowRules: WindowRule[];
 	ignoreTitles: string[];
 
-	constructor(layoutFile: LayoutFile | null = loadLayoutFileSafely()) {
-		this.currentDeskSetup = setting('deskSetup');
+	// This class owns the desk setup; the `deskSetup` user default is only how it is read at startup, overridden by hand, and published.
+	constructor(layoutFile: LayoutFile | null = loadLayoutFileSafely(), deskSetup: string = setting('deskSetup')) {
+		this.currentDeskSetup = deskSetup;
 		this.windowFilter = null;
 		this.windowListeners = {};
 		this.raycastGaps = {
@@ -31,6 +38,7 @@ export default class SDCWindows {
 		};
 		this.gapRefreshEnabled = false;
 		this.gapWatcher = null;
+		this.gapWatchTarget = null;
 		this.layoutsWatcher = null;
 		this.lastGapRefreshError = null;
 		this.pendingPlacements = new Map();
@@ -39,6 +47,7 @@ export default class SDCWindows {
 		this.monitors = null;
 		this.browsers = [];
 		this.terminals = [];
+		this.windowRules = [];
 		this.ignoreTitles = [];
 		if (layoutFile) this.applyLayoutFile(layoutFile);
 	}
@@ -49,6 +58,7 @@ export default class SDCWindows {
 		this.windowLayout = layoutFile.windowLayout;
 		this.browsers = layoutFile.browsers;
 		this.terminals = layoutFile.terminals;
+		this.windowRules = layoutFile.windowRules;
 		this.ignoreTitles = layoutFile.ignoreTitles;
 	}
 
@@ -92,11 +102,15 @@ export default class SDCWindows {
 
 	layoutForApp(app: HSApplication | null) {
 		if (!app) return null;
-		return this.windowLayout.find(layout => layout.apps.some(name => name === app.name || name === app.bundleID)) || null;
+		return this.windowLayout.find(layout => matchesApp(layout.apps, app)) || null;
+	}
+
+	ruleForApp(app: { name?: string | null; bundleID?: string | null }) {
+		return this.windowRules.find(rule => matchesApp(rule.apps, app)) || null;
 	}
 
 	chooseScreen(options?: ScreenOptions | null) {
-		const deskSetup = setting('deskSetup');
+		const deskSetup = this.currentDeskSetup;
 		const desired = options ? options[deskSetup] : null;
 		const names = Array.isArray(desired) ? desired : [desired];
 		for (const name of names) {
@@ -115,7 +129,7 @@ export default class SDCWindows {
 	}
 
 	chooseSize(options?: SizeOptions | null): GridSize {
-		return (options && options[setting('deskSetup')]) || sizes.center;
+		return (options && options[this.currentDeskSetup]) || sizes.center;
 	}
 
 	// The Dock can migrate between displays, so always reserve its space on the primary display only.
@@ -224,10 +238,10 @@ export default class SDCWindows {
 		if (this.windowMatchesFrame(window, targetScreen, frame)) return;
 		const appName = window.application && window.application.name;
 
-		if (appName === 'Terminal') {
+		const fontSize = this.terminals.find(item => item.name === appName || item.bundleID === window.application?.bundleID)?.fontSize;
+		if (appName && fontSize) {
 			const tertiary = setting('tertiaryMonitorNames').some(name => matchesScreenIdentifier(targetScreen, name));
-			const terminalFontSize = tertiary ? 20 : 14;
-			hs.osascript.applescript(`tell application "Terminal" to set the font size of window 1 to ${terminalFontSize}`);
+			hs.osascript.applescript(`tell application "${appName}" to set the font size of window 1 to ${tertiary ? fontSize.tertiary : fontSize.default}`);
 		}
 		window.frame = frame;
 		if (!changingScreens) return;
@@ -265,29 +279,17 @@ export default class SDCWindows {
 	processCreatedWindow(window: HSWindow | null) {
 		const app = window?.application;
 		if (!window || !app || !app.isRunning || !this.layoutForApp(app)) return;
-		if (this.ignoreTitles.includes(window.title ?? '')) return;
-
+		const title = window.title ?? '';
+		if (this.ignoreTitles.includes(title)) return;
+		const rule = this.ruleForApp(app);
+		if (!rule || rule.ignoreTitles.includes(title)) return;
 		const browser = this.browsers.find(item => item.name === app.name || item.bundleID === app.bundleID);
-		if (browser) {
-			if (browser.ignoreWindowTitles && browser.ignoreWindowTitles.includes(window.title ?? '')) return;
-			this.applyLayoutTo(window, app);
-			return;
-		}
+		if (browser?.ignoreWindowTitles?.includes(title)) return;
 
-		if (app.name === 'Messages' || app.bundleID === 'com.apple.MobileSMS') {
-			this.applyLayoutTo(window, app);
-			return;
-		}
-
-		if (['TextEdit', 'Obsidian'].includes(app.name ?? '')) {
-			if (app.allWindows.length === 1 && window.title !== 'Open') this.applyLayoutTo(window, app);
-			return;
-		}
-
-		if (this.isTerminalApp(app)) {
-			if (window.title?.includes('⌥⌘1')) this.applyLayoutTo(window, app);
-			this.moveWindowIfCloseToPreset(window);
-		}
+		const place = (!rule.firstWindowOnly || app.allWindows.length === 1) &&
+			(rule.titleContains === null || title.includes(rule.titleContains));
+		if (place) this.applyLayoutTo(window, app);
+		if (rule.snapToPreset) this.moveWindowIfCloseToPreset(window);
 	}
 
 	processTerminalMove(window: HSWindow | null) {
@@ -314,7 +316,7 @@ export default class SDCWindows {
 	}
 
 	resetAllApps(showAlert = true) {
-		const deskSetup = setting('deskSetup');
+		const deskSetup = this.currentDeskSetup;
 		if (showAlert) {
 			this.deskSetupAlert?.close();
 			this.deskSetupAlert = initAlert(`Desk Setup: ${deskLabels[deskSetup] || deskSetup}`, { font: HSFont.body() });
@@ -331,6 +333,12 @@ export default class SDCWindows {
 		placements.forEach(({ app, screen, size }) => this.appMove(app, screen, size));
 	}
 
+	handleDisplayChange() {
+		const deskSetup = detectDeskSetup();
+		if (deskSetup === this.currentDeskSetup) this.resetAllApps();
+		else this.setDeskSetup(deskSetup);
+	}
+
 	setDeskSetup(value: unknown) {
 		const oldValue = this.currentDeskSetup;
 		if (typeof value !== 'string' || !value || value === oldValue) return;
@@ -340,6 +348,34 @@ export default class SDCWindows {
 		hs.userdefaults.set('deskSetup', value);
 		hs.userdefaults.set('deskSetupLabel', deskLabels[value]);
 		this.resetAllApps();
+	}
+
+	// Watches the snapshot folder itself, or its nearest existing parent until Raycast creates it, so unrelated writes in
+	// ~/Library/Application Support (browsers, editors, Raycast's own database) don't wake this config.
+	watchRaycastSnapshots() {
+		const snapshotDir = raycastSnapshotDirectory();
+		let target = snapshotDir;
+		while (target.length > 1 && !hs.fs.attributes(target)) target = target.slice(0, target.lastIndexOf('/')) || '/';
+		if (target === this.gapWatchTarget) return;
+		try {
+			const watcher = hs.fs.createPathWatcher(target);
+			watcher.setCallback((paths, flags) => {
+				if (!this.gapRefreshEnabled) return;
+				const relevant = paths.some((path, index) =>
+					path === snapshotDir || path.startsWith(`${snapshotDir}/`) || snapshotDir.startsWith(`${path}/`) ||
+					flags[index]?.some(flag => ['mustScanSubDirs', 'userDropped', 'kernelDropped', 'rootChanged'].includes(flag))
+				);
+				if (!relevant) return;
+				this.watchRaycastSnapshots();
+				this.refreshRaycastGaps();
+			}).start();
+			const previous = this.gapWatcher;
+			this.gapWatcher = watcher;
+			this.gapWatchTarget = target;
+			previous?.destroy();
+		} catch (error) {
+			console.warn(`[SDCWindows] Could not watch Raycast snapshots: ${error instanceof Error ? error.message : String(error)}`);
+		}
 	}
 
 	// One window filter replaces per-app Accessibility watchers: it covers every app (including ones launched later or
@@ -377,20 +413,7 @@ export default class SDCWindows {
 	start() {
 		if (this.windowFilter) return this;
 		this.gapRefreshEnabled = true;
-		const supportDir = `${hs.fs.homeDirectory()}/Library/Application Support`;
-		const snapshotDir = raycastSnapshotDirectory();
-		try {
-			this.gapWatcher = hs.fs.createPathWatcher(supportDir);
-			this.gapWatcher.setCallback((paths, flags) => {
-				const relevant = paths.some((path, index) =>
-					path === snapshotDir || path.startsWith(`${snapshotDir}/`) || snapshotDir.startsWith(`${path}/`) ||
-					flags[index]?.some(flag => ['mustScanSubDirs', 'userDropped', 'kernelDropped', 'rootChanged'].includes(flag))
-				);
-				if (relevant) this.refreshRaycastGaps();
-			}).start();
-		} catch (error) {
-			console.warn(`[SDCWindows] Could not watch Raycast snapshots: ${error instanceof Error ? error.message : String(error)}`);
-		}
+		this.watchRaycastSnapshots();
 		this.refreshRaycastGaps();
 		this.watchLayouts();
 		this.watchWindows();
@@ -405,6 +428,7 @@ export default class SDCWindows {
 		if (this.gapWatcher) this.gapWatcher.destroy();
 		if (this.layoutsWatcher) this.layoutsWatcher.destroy();
 		this.gapWatcher = null;
+		this.gapWatchTarget = null;
 		this.layoutsWatcher = null;
 		this.unwatchWindows();
 		return this;

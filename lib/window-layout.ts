@@ -19,11 +19,26 @@ export interface Browser extends AppInfo {
 	ignoreWindowTitles?: string[];
 }
 
+// Terminal.app font sizes, set through AppleScript when a window is placed.
+export interface Terminal extends AppInfo {
+	fontSize?: { default: number; tertiary: number };
+}
+
+// What to do with a newly created window of these apps (the first rule that matches an app wins). Apps without a rule are only placed on reset.
+export interface WindowRule {
+	apps: string[];
+	firstWindowOnly: boolean;
+	ignoreTitles: string[];
+	titleContains: string | null;
+	snapToPreset: boolean;
+}
+
 export interface LayoutFile {
 	monitors: Monitors;
 	browsers: Browser[];
-	terminals: AppInfo[];
+	terminals: Terminal[];
 	ignoreTitles: string[];
+	windowRules: WindowRule[];
 	windowLayout: WindowLayout[];
 }
 
@@ -54,18 +69,26 @@ function isStringArray(value: unknown): value is string[] {
 	return Array.isArray(value) && value.every(item => typeof item === 'string');
 }
 
-function parseApps(value: unknown, key: string, allowIgnoredTitles: boolean): Browser[] {
+function parseFontSize(value: unknown, where: string): Terminal['fontSize'] {
+	if (!isRecord(value) || typeof value.default !== 'number' || typeof value.tertiary !== 'number') {
+		throw new Error(`${where}.fontSize must have numeric default and tertiary sizes`);
+	}
+	return { default: value.default, tertiary: value.tertiary };
+}
+
+function parseApps(value: unknown, key: string, extras: { ignoreWindowTitles?: boolean; fontSize?: boolean }): (Browser & Terminal)[] {
 	if (!Array.isArray(value)) throw new Error(`missing "${key}" array`);
 	return value.map((entry: unknown, index) => {
 		const where = `${key}[${index}]`;
 		if (!isRecord(entry) || typeof entry.name !== 'string' || typeof entry.bundleID !== 'string') {
 			throw new Error(`${where} must have a string name and bundleID`);
 		}
-		const app: Browser = { name: entry.name, bundleID: entry.bundleID };
-		if (allowIgnoredTitles && entry.ignoreWindowTitles !== undefined) {
+		const app: Browser & Terminal = { name: entry.name, bundleID: entry.bundleID };
+		if (extras.ignoreWindowTitles && entry.ignoreWindowTitles !== undefined) {
 			if (!isStringArray(entry.ignoreWindowTitles)) throw new Error(`${where}.ignoreWindowTitles must be an array of strings`);
 			app.ignoreWindowTitles = entry.ignoreWindowTitles;
 		}
+		if (extras.fontSize && entry.fontSize !== undefined) app.fontSize = parseFontSize(entry.fontSize, where);
 		return app;
 	});
 }
@@ -78,6 +101,20 @@ function resolveApps(value: unknown, appGroups: Record<string, AppInfo[]>, where
 		const group = appGroups[entry.slice(1)];
 		if (!group) throw new Error(`${where}.apps references unknown group ${entry}`);
 		return group.flatMap(app => [app.bundleID, app.name]);
+	});
+}
+
+function parseWindowRules(value: unknown, appGroups: Record<string, AppInfo[]>): WindowRule[] {
+	if (!Array.isArray(value)) throw new Error('missing "windowRules" array');
+	return value.map((entry: unknown, index): WindowRule => {
+		const where = `windowRules[${index}]`;
+		if (!isRecord(entry)) throw new Error(`${where} must be an object`);
+		const { firstWindowOnly = false, ignoreTitles = [], titleContains = null, snapToPreset = false } = entry;
+		if (typeof firstWindowOnly !== 'boolean') throw new Error(`${where}.firstWindowOnly must be true or false`);
+		if (!isStringArray(ignoreTitles)) throw new Error(`${where}.ignoreTitles must be an array of strings`);
+		if (titleContains !== null && typeof titleContains !== 'string') throw new Error(`${where}.titleContains must be a string`);
+		if (typeof snapToPreset !== 'boolean') throw new Error(`${where}.snapToPreset must be true or false`);
+		return { apps: resolveApps(entry.apps, appGroups, where), firstWindowOnly, ignoreTitles, titleContains, snapToPreset };
 	});
 }
 
@@ -134,9 +171,10 @@ export function parseLayoutFile(json: string): LayoutFile {
 	const data: unknown = JSON.parse(json);
 	if (!isRecord(data) || !Array.isArray(data.appGroups)) throw new Error('missing "appGroups" array');
 	const monitors = parseMonitors(data.monitors);
-	const browsers = parseApps(data.browsers, 'browsers', true);
-	const terminals = parseApps(data.terminals, 'terminals', false);
+	const browsers = parseApps(data.browsers, 'browsers', { ignoreWindowTitles: true });
+	const terminals = parseApps(data.terminals, 'terminals', { fontSize: true });
 	if (!isStringArray(data.ignoreTitles)) throw new Error('missing "ignoreTitles" array of strings');
+	const windowRules = parseWindowRules(data.windowRules, { browsers, terminals });
 	const windowLayout = data.appGroups.map((group: unknown, index): WindowLayout => {
 		const where = `appGroups[${index}]`;
 		if (!isRecord(group)) throw new Error(`${where} must be an object`);
@@ -146,7 +184,7 @@ export function parseLayoutFile(json: string): LayoutFile {
 			sizes: resolveSizes(group.sizes, where)
 		};
 	});
-	return { monitors, browsers, terminals, ignoreTitles: data.ignoreTitles, windowLayout };
+	return { monitors, browsers, terminals, ignoreTitles: data.ignoreTitles, windowRules, windowLayout };
 }
 
 // The layouts file lives outside this repo; override its path with the `layoutsPath` user default.

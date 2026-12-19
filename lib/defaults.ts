@@ -27,6 +27,9 @@ export const defaults: Settings = {
 	layoutsPath: '~/dotfiles/config/layouts.json'
 };
 
+// Displays re-enumerate for a few seconds after a change, wake or unlock; placing windows sooner often lands on a stale layout.
+export const displaySettleDelay = 3;
+
 export type Monitors = Pick<Settings, 'primaryMonitorName' | 'secondaryMonitorMain' | 'secondaryMonitorAlt' | 'tertiaryMonitorNames'>;
 
 export function applyMonitors(monitors: Monitors) {

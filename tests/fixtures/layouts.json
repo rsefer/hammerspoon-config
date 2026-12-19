@@ -1,0 +1,52 @@
+{
+	"monitors": {
+		"primaryMonitorName": "PRIMARY-UUID",
+		"secondaryMonitorMain": "Studio Display",
+		"secondaryMonitorAlt": "DELL P2415Q",
+		"tertiaryMonitorNames": ["RTKFHD"]
+	},
+	"browsers": [
+		{ "name": "Safari", "bundleID": "com.apple.Safari" },
+		{ "name": "Vivaldi", "bundleID": "com.vivaldi.Vivaldi", "ignoreWindowTitles": ["Updating Vivaldi"] },
+		{ "name": "Orion", "bundleID": "com.kagi.macos", "ignoreWindowTitles": ["Untitled", "Completions"] }
+	],
+	"terminals": [
+		{ "name": "Terminal", "bundleID": "com.apple.Terminal", "fontSize": { "default": 14, "tertiary": 20 } },
+		{ "name": "Ghostty", "bundleID": "com.mitchellh.ghostty" },
+		{ "name": "Rex", "bundleID": "com.superlogical.rex" }
+	],
+	"ignoreTitles": ["MenuBarCover"],
+	"windowRules": [
+		{ "apps": ["$browsers"] },
+		{ "apps": ["Messages", "com.apple.MobileSMS"] },
+		{ "apps": ["TextEdit"], "firstWindowOnly": true, "ignoreTitles": ["Open"] },
+		{ "apps": ["$terminals"], "titleContains": "⌥⌘1", "snapToPreset": true }
+	],
+	"appGroups": [
+		{
+			"apps": ["$browsers"],
+			"screens": { "deskAlt": "$secondaryMonitorAlt", "desk": null, "laptopWithSide": null, "laptop": null },
+			"sizes": { "deskAlt": "thirds.left2", "desk": "halves.left", "laptopWithSide": "full", "laptop": "full" }
+		},
+		{
+			"apps": ["com.apple.MobileSMS", "Slack"],
+			"screens": { "deskAlt": "$secondaryMonitorAlt", "desk": "$primaryMonitorName", "laptopWithSide": null, "laptop": null },
+			"sizes": { "deskAlt": "thirds.right", "desk": "halves.left", "laptopWithSide": "thirds.right", "laptop": "halves.right" }
+		},
+		{
+			"apps": ["Code"],
+			"screens": { "deskAlt": "$primaryMonitorName", "desk": null, "laptopWithSide": "$tertiaryMonitorNames", "laptop": null },
+			"sizes": { "deskAlt": "full", "desk": "halves.right", "laptopWithSide": "full", "laptop": "full" }
+		},
+		{
+			"apps": ["TextEdit"],
+			"screens": { "deskAlt": "$primaryMonitorName", "desk": "$primaryMonitorName", "laptopWithSide": null, "laptop": null },
+			"sizes": { "deskAlt": "halves.left", "desk": "halves.left", "laptopWithSide": "halves.right", "laptop": "halves.right" }
+		},
+		{
+			"apps": ["$terminals"],
+			"screens": { "deskAlt": "$primaryMonitorName", "desk": "$primaryMonitorName", "laptopWithSide": "$primaryMonitorName", "laptop": "$primaryMonitorName" },
+			"sizes": { "deskAlt": "halves.right", "desk": "halves.right", "laptopWithSide": "full", "laptop": "halves.right" }
+		}
+	]
+}

@@ -1,5 +1,6 @@
 import SDCWindows from './lib/SDCWindows.js';
-import { applyMonitors, defaults, deskLabels, detectDeskSetup, setting } from './lib/defaults.js';
+import { applyMonitors, defaults, deskLabels, detectDeskSetup, displaySettleDelay } from './lib/defaults.js';
+import { debounce } from './lib/debounce.js';
 import { loadLayoutFileSafely } from './lib/window-layout.js';
 import { initAlert } from './lib/alerts.js';
 import { startPowerEvents } from './lib/power-events.js';
@@ -17,10 +18,10 @@ hs.window.animationDuration = 0;
 const layoutFile = loadLayoutFileSafely();
 if (layoutFile) applyMonitors(layoutFile.monitors);
 
-hs.userdefaults.set('deskSetup', detectDeskSetup());
-hs.userdefaults.set('deskSetupLabel', deskLabels[setting('deskSetup')]);
-const sdcWindows = new SDCWindows(layoutFile);
-let stopPowerEvents: (() => void) | null = null;
+const initialDeskSetup = detectDeskSetup();
+hs.userdefaults.set('deskSetup', initialDeskSetup);
+hs.userdefaults.set('deskSetupLabel', deskLabels[initialDeskSetup]);
+const sdcWindows = new SDCWindows(layoutFile, initialDeskSetup);
 
 if (hs.permissions.checkAccessibility()) {
 	sdcWindows.start();
@@ -37,20 +38,18 @@ hs.hotkey.bind(defaults.hotkeyCombo, '\\', () => sdcWindows.resetAllApps());
 hs.urlevent.bind('reset_all_apps', () => sdcWindows.resetAllApps());
 hs.urlevent.bind('reload_config', () => hs.reload());
 
-hs.screen.on('change', () => {
-	const deskSetup = detectDeskSetup();
-	if (deskSetup === sdcWindows.currentDeskSetup) sdcWindows.resetAllApps();
-	else sdcWindows.setDeskSetup(deskSetup);
-});
+// Docks and displays fire several change events while they re-enumerate; wait for them to settle before placing windows.
+const displayChange = debounce(() => sdcWindows.handleDisplayChange(), displaySettleDelay);
+hs.screen.on('change', displayChange.call);
 hs.userdefaults.on('deskSetup', value => sdcWindows.setDeskSetup(value));
 // Re-apply layouts after wake/unlock (display changes are handled above); mute output while locked.
-stopPowerEvents = startPowerEvents(() => sdcWindows.resetAllApps(false));
+const stopPowerEvents = startPowerEvents(() => sdcWindows.resetAllApps(false));
 
 hs.onShutdown = () => {
-	stopPowerEvents?.();
+	stopPowerEvents();
+	displayChange.cancel();
 	sdcWindows.stop();
 };
 
-const deskSetup = setting('deskSetup') as keyof typeof deskLabels;
-initAlert(`Configuration loaded: ${deskLabels[deskSetup] || deskLabels.laptop}`, { font: HSFont.body() });
+initAlert(`Configuration loaded: ${deskLabels[sdcWindows.currentDeskSetup] || deskLabels.laptop}`, { font: HSFont.body() });
 console.log('Hammerspoon 2 config loaded');

@@ -1,3 +1,4 @@
+// Source: https://www.hammerspoon.org/2/2.0.0-rc.1/hammerspoon.d.ts
 // TypeScript definitions for Hammerspoon 2
 // Auto-generated from API documentation
 // DO NOT EDIT - Regenerate using: npm run docs:typescript

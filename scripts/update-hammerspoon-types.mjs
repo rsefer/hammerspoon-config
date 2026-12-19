@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
 const versionPattern = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
@@ -22,22 +22,33 @@ function installedVersion() {
 	return version;
 }
 
-const docsVersion = process.argv[2] || installedVersion();
+const args = process.argv.slice(2);
+const force = args.includes('--force');
+const docsVersion = args.find(arg => !arg.startsWith('--')) || installedVersion();
 if (!versionPattern.test(docsVersion)) {
 	throw new Error(`Invalid Hammerspoon docs version: ${docsVersion}`);
 }
 
 const url = `https://www.hammerspoon.org/2/${docsVersion}/hammerspoon.d.ts`;
-const response = await fetch(url);
-if (!response.ok) {
-	throw new Error(`Could not download ${url}: ${response.status} ${response.statusText}`);
-}
-
-const declarations = await response.text();
-if (!declarations.includes('declare namespace hs') || !declarations.includes('declare class HSRect')) {
-	throw new Error(`Downloaded file from ${url} does not look like Hammerspoon declarations`);
-}
-
 const target = fileURLToPath(new URL('../hammerspoon.d.ts', import.meta.url));
-await writeFile(target, declarations);
-console.log(`Updated hammerspoon.d.ts from ${url}`);
+const sourceLine = `// Source: ${url}`;
+
+// The file records where it came from, so a start or update with the same version skips the 700 KB download.
+// (No process.exit here: start.mjs imports this file and carries on afterwards.)
+const current = await readFile(target, 'utf8').catch(() => '');
+if (!force && current.startsWith(`${sourceLine}\n`)) {
+	console.log(`hammerspoon.d.ts is already up to date for ${docsVersion} (use --force to download again)`);
+} else {
+	const response = await fetch(url);
+	if (!response.ok) {
+		throw new Error(`Could not download ${url}: ${response.status} ${response.statusText}`);
+	}
+
+	const declarations = await response.text();
+	if (!declarations.includes('declare namespace hs') || !declarations.includes('declare class HSRect')) {
+		throw new Error(`Downloaded file from ${url} does not look like Hammerspoon declarations`);
+	}
+
+	await writeFile(target, `${sourceLine}\n${declarations}`);
+	console.log(`Updated hammerspoon.d.ts from ${url}`);
+}

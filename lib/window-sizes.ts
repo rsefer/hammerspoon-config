@@ -13,7 +13,6 @@ export const sizes = {
 	halves: {
 		left: [0, 0, gridWidth / 2, gridHeight],
 		right: [gridWidth / 2, 0, gridWidth / 2, gridHeight],
-		leftTop: [0, 0, gridWidth / 2, gridHeight],
 		top: [0, 0, gridWidth, gridHeight / 2],
 		bottom: [0, gridHeight / 2, gridWidth, gridHeight / 2]
 	},

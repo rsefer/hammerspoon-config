@@ -34,6 +34,12 @@ bringing Hammerspoon to the foreground. Press Ctrl+C to stop development mode.
 Standalone checks are available with `npm run lint`, `npm run lint:fix`, and
 `npm run typecheck`. Dependencies and compiled output are ignored by Git.
 
+`npm run update:hammerspoon` installs the newest release (pre-releases included), then
+refreshes `hammerspoon.d.ts`, builds and reloads. It keeps the old app until the new one
+is in place, and refuses an app signed by a different team than the installed one
+(`--allow-team-change` overrides). It authenticates to GitHub with `GITHUB_TOKEN` or
+`gh auth token` when available. Other flags: `--force`, `--skip-build`, or a release tag.
+
 The official `hammerspoon.d.ts` provides ambient Hammerspoon API types. Update it
 when upgrading Hammerspoon 2. The updater queries `hs.appinfo.version` through
 `hs2 --no-prompt` and downloads the matching published docs; pass a docs version
@@ -43,6 +49,9 @@ after `--` to override automatic detection:
 npm run docs:typescript
 npm run docs:typescript -- VERSION
 ```
+
+The first line of `hammerspoon.d.ts` records the docs URL it came from; `npm start` and the
+updater skip the download when it already matches (`--force` downloads again).
 
 See the [Hammerspoon TypeScript guide](https://www.hammerspoon.org/2/main/js/typescript-guide.html).
 
@@ -67,12 +76,26 @@ re-detects the desk setup. Each entry in `appGroups` has
 - `sizes`: a preset from `lib/window-sizes.ts` (`"full"`, `"halves.left"`,
   `"thirds.right"`, ...) or a literal `[x, y, width, height]` on the 100×60 grid.
 
+The top-level `windowRules` decide what happens to a *new* window of an app (the first
+rule whose `apps` match wins; `$browsers` and `$terminals` work here too). Apps without a
+rule are only placed on reset. A rule can set:
+
+- `firstWindowOnly`: place the window only if it is the app's only window.
+- `ignoreTitles`: window titles that are left alone.
+- `titleContains`: place the window only when its title contains this text.
+- `snapToPreset`: also snap windows that are close to a preset size to that preset.
+
+An entry in `terminals` can have `fontSize` (`{ "default": 14, "tertiary": 20 }`), which
+sets Terminal.app's font size through AppleScript when a window is placed (`tertiary`
+applies on the `tertiaryMonitorNames` displays).
+
 If the file is missing or invalid at startup, an error is logged and no layouts are applied.
+Tests use their own copy in `tests/fixtures/layouts.json`.
 
 ## Wake and lock
 
-After wake or unlock, layouts are re-applied once displays have settled (3 s
-debounce, no alert). While the screen is locked, the default output device is
+After wake or unlock, and after a display change, layouts are re-applied once displays have
+settled (3 s debounce; only a display change shows the desk setup alert). While the screen is locked, the default output device is
 muted and restored on unlock, but only if it wasn't already muted. Disable the
 muting from the Hammerspoon 2 console:
 ```
