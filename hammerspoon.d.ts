@@ -1,4 +1,4 @@
-// Source: https://www.hammerspoon.org/2/2.0.0-rc.2/hammerspoon.d.ts
+// Source: https://www.hammerspoon.org/2/2.0.0-rc.3/hammerspoon.d.ts
 // TypeScript definitions for Hammerspoon 2
 // Auto-generated from API documentation
 // DO NOT EDIT - Regenerate using: npm run docs:typescript
@@ -14594,6 +14594,28 @@ declare class HSUIWindow {
     onDestroy(callback: () => void): HSUIWindow;
 
     /**
+     * Move and/or resize the window
+     *
+     * Works on borderless windows too, and needs no Accessibility permission. Can be called
+     * before or after `show()`.
+     * @remarks Elements given a percentage or `fill` in `frame()`, and those that fill by default
+     * @param rect An HSRect or a `{x, y, w, h}` dictionary for the whole window, title bar included, in the same screen coordinates as `hs.ui.window()` and `hs.screen`. Any keys left out of a dictionary keep their current value
+     * @returns Self for chaining
+     */
+    setFrame(rect: HSRect | {x?: number, y?: number, w?: number, h?: number}): HSUIWindow;
+
+    /**
+     * Get the window's frame
+     *
+     * Once the window is shown, this is where it actually is, which can differ from what was asked
+     * for: it's never smaller than its content needs, and the user may have moved or resized it.
+     * Before the first `show()`, it's the frame the window will be shown with, as long as the
+     * content fits.
+     * @returns An HSRect for the whole window, title bar included, in the same screen coordinates as `hs.ui.window()` and `hs.screen`
+     */
+    getFrame(): HSRect;
+
+    /**
      * Show or hide the window's title bar
      *
      * By default windows have a title bar. Pass `false` to create a borderless window.
@@ -14646,6 +14668,19 @@ declare class HSUIWindow {
      * @returns Self for chaining
      */
     allowResize(enable: boolean): HSUIWindow;
+
+    /**
+     * Make the first click on the window act on its content
+     *
+     * Normally a click on a web view in a window that isn't focused, or while Hammerspoon isn't
+     * the active app, only focuses the window, and a second click is needed to press a button
+     * or follow a link on the page. With this enabled, that first click focuses the window and
+     * also reaches the page, which is what a floating panel or overlay usually wants. Elements
+     * such as `.button()` already take the first click either way. Off by default.
+     * @param enable Pass `true` to make the first click reach the window's content
+     * @returns Self for chaining
+     */
+    acceptFirstClick(enable: boolean): HSUIWindow;
 
     /**
      * Set the text shown in the window's title bar
@@ -14860,7 +14895,17 @@ declare class HSUIWindow {
 
     /**
      * Set the frame (size) of an element
-     * @param dict The width and/or height, each a number of points or a percentage string like "50%"
+     *
+     * A number of points is a fixed size, which the element keeps however the window is resized;
+     * the window can't be made smaller than its fixed-size content. A percentage, like `"50%"`, is
+     * that share of the element's stack (or of the window, for the window's outermost element),
+     * and follows it as the window is resized. Along a `vstack` or `hstack`, it's a share of the
+     * space left after the stack's spacing, so percentages that add up to 100% fill it exactly. `"fill"` (or `"100%"`) takes whatever space the
+     * stack has left over, shared evenly with any other elements that fill.
+     *
+     * A dimension left out keeps the element's own size: text and buttons take the size their
+     * text needs, images their image's size, and shapes fill the space they're offered.
+     * @param dict The width and/or height, each a number of points, a percentage string like "50%", or "fill"
      * @returns Self for chaining
      */
     frame(dict: {w?: number | string, h?: number | string}): HSUIWindow;
