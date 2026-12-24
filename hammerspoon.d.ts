@@ -1,4 +1,4 @@
-// Source: https://www.hammerspoon.org/2/2.0.0-rc.3/hammerspoon.d.ts
+// Source: https://www.hammerspoon.org/2/2.0.0-rc.4/hammerspoon.d.ts
 // TypeScript definitions for Hammerspoon 2
 // Auto-generated from API documentation
 // DO NOT EDIT - Regenerate using: npm run docs:typescript
@@ -5317,6 +5317,15 @@ declare class HSEventTapEvent {
      * represent a key, also yield null.
      */
     readonly systemKey: {key: string, keyCode: number, isDown: boolean, isRepeat: boolean} | null;
+
+    /**
+     * The Unix process ID of the process that generated this event.
+     *
+     * Input from real hardware (keyboards, mice, trackpads) reports 0, while events posted by an
+     * application (including events made with `hs.eventtap`) report that application's PID. This
+     * lets a watcher tell physical input apart from synthetic input.
+     */
+    readonly sourcePID: number;
 
 }
 
@@ -10703,6 +10712,16 @@ declare namespace hs.power {
     const isLowPowerMode: boolean;
 
     /**
+     * Whether the screen is currently locked.
+     *
+     * This is `true` from the moment the login window takes over the screen (for example after
+     * `hs.power.lockScreen()`, or once the screensaver's password delay has passed) until the
+     * user unlocks it, and `false` otherwise. Use the `screensDidLock` and `screensDidUnlock`
+     * events to be told when this changes.
+     */
+    const isScreenLocked: boolean;
+
+    /**
      * The current thermal state of the system.
      *
      * Returns one of: `"nominal"`, `"fair"`, `"serious"`, `"critical"`.
@@ -10906,6 +10925,14 @@ declare namespace hs.screen {
     function closeMissionControl(): Promise<void>;
 
     /**
+     * Put every screen's colours back to macOS's own (its ColorSync settings), undoing all
+     * `setGamma()` changes.
+     *
+     * This also happens when the configuration is reloaded and when Hammerspoon quits.
+     */
+    function restoreGamma(): void;
+
+    /**
      * Toggles Mission Control, like pressing its key. This returns straight away; use
      * `openMissionControl()` or `closeMissionControl()` to know when it has finished.
      */
@@ -11092,6 +11119,37 @@ declare class HSScreen {
      * @returns `true` on success, `false` if the display does not support software brightness control.
      */
     setBrightness(brightness: number): boolean;
+
+    /**
+     * The colours this screen currently shows white and black as, read from its colour transfer
+     * table.
+     *
+     * Without a `setGamma()` in effect this is normally white `{red: 1, green: 1, blue: 1}` and
+     * black `{red: 0, green: 0, blue: 0}`, though a display's ColorSync profile can make it differ.
+     * Returns `null` if the display has no transfer table that can be read.
+     * @returns The current whitepoint and blackpoint, or `null`.
+     */
+    getGamma(): HSScreenGamma | null;
+
+    /**
+     * Change the colours this screen shows white and black as, by scaling its colour transfer table.
+     *
+     * Every colour on the screen is scaled between the two: setting `whitepoint` to
+     * `{red: 1, green: 0.8, blue: 0.6}` gives the whole picture a warm tint, and setting both to
+     * `{red: 0, green: 0, blue: 0}` turns the picture fully black while the display, and the Mac,
+     * stay awake. A channel that's left out keeps its default (1 for the whitepoint, 0 for the
+     * blackpoint), and values outside `0`–`1` are clamped.
+     *
+     * macOS resets displays' colours when the display configuration changes or the displays wake,
+     * so Hammerspoon applies the setting again after those. It also comes back when this display is
+     * disconnected and connected again (it's remembered by the display's `uuid`). It lasts until
+     * `hs.screen.restoreGamma()` is called, the configuration is reloaded, or Hammerspoon quits,
+     * which all put back macOS's own colours.
+     * @param whitepoint The colour to show white as
+     * @param blackpoint The colour to show black as; black if omitted
+     * @returns `true` if the display accepted the change, otherwise `false`.
+     */
+    setGamma(whitepoint: HSScreenGammaPoint, blackpoint?: HSScreenGammaPoint | null): boolean;
 
     /**
      * Adds a desktop to the end of this screen's spaces, by opening Mission Control and
@@ -11300,6 +11358,28 @@ interface HSScreenMode {
     scale: number;
     /** The refresh rate in Hz, or `0` if the display doesn't report one */
     frequency: number;
+}
+
+/**
+ * A colour, as the intensity of each channel from `0` to `1`
+ */
+interface HSScreenGammaPoint {
+    /** The red channel */
+    red: number;
+    /** The green channel */
+    green: number;
+    /** The blue channel */
+    blue: number;
+}
+
+/**
+ * The colours a screen's white and black are shown as
+ */
+interface HSScreenGamma {
+    /** The colour full-intensity input is shown as */
+    whitepoint: HSScreenGammaPoint;
+    /** The colour zero-intensity input is shown as */
+    blackpoint: HSScreenGammaPoint;
 }
 
 /**
