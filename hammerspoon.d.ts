@@ -1,4 +1,4 @@
-// Source: https://www.hammerspoon.org/2/2.0.0/hammerspoon.d.ts
+// Source: https://www.hammerspoon.org/2/2.0.1/hammerspoon.d.ts
 // TypeScript definitions for Hammerspoon 2
 // Auto-generated from API documentation
 // DO NOT EDIT - Regenerate using: npm run docs:typescript
@@ -4827,6 +4827,20 @@ interface HSReminderChanges {
  * blocker.start()
  * ```
  *
+ * ## Posting events from a tap
+ *
+ * A callback can return `[decision, events]` to post events. They skip the tap that posted
+ * them, so they won't call its callback again. A modify tap's events arrive ahead of the event
+ * being handled; a listen-only tap ignores the decision and its events arrive just after it:
+ *
+ * ```js
+ * const doubler = hs.eventtap.addWatcher(
+ *     [hs.eventtap.eventTypes.keyDown],
+ *     (event) => [hs.eventtap.emit, [event.duplicate()]]   // every key press is typed twice
+ * )
+ * doubler.start()
+ * ```
+ *
  * ## Sending events
  *
  * ```js
@@ -4844,15 +4858,22 @@ declare namespace hs.eventtap {
      *
      * The callback receives an `HSEventTapEvent`. For modify taps (`listenOnly` omitted or false),
      * return `hs.eventtap.consume` (false) to suppress the event or `hs.eventtap.emit` (true)
-     * to pass it through. For listen-only taps the callback's return value is ignored — events
-     * are always delivered to other applications. Requires Accessibility permission.
+     * to pass it through. For listen-only taps that decision is ignored — events are always
+     * delivered to other applications. Requires Accessibility permission.
+     *
+     * Either kind of tap's callback can also return `[decision, events]`, where `decision` is
+     * `hs.eventtap.consume` or `hs.eventtap.emit` and `events` is an array of `HSEventTapEvent`s
+     * to post (at most 1000). They're posted in order and don't pass through this tap again
+     * (unlike `event.post()`, which posts through every tap). A modify tap's events arrive ahead
+     * of the event being handled. A listen-only tap ignores `decision`, and because macOS doesn't
+     * hold the event while a listen-only tap's callback runs, its events arrive just after it.
      * @remarks event tap watchers will not be automatically destroyed by JavaScript garbage collection. You *MUST* call `removeWatcher()` if you want to dispose of a watcher.
      * @param types An array of event type integers from `hs.eventtap.eventTypes`
-     * @param callback Function called for each matching event. The return value is only meaningful for modify taps.
+     * @param callback Function called for each matching event. Listen-only taps ignore the decision, but still post any returned events (just after the handled event, not ahead of it).
      * @param listenOnly If true, the tap receives events but cannot modify or suppress them. Omit or pass false for a modify tap (the default).
      * @returns An HSEventTap watcher, or null if the tap could not be created
      */
-    function addWatcher(types: number[], callback: (event: HSEventTapEvent) => boolean | undefined, listenOnly?: boolean): HSEventTap | null;
+    function addWatcher(types: number[], callback: (event: HSEventTapEvent) => boolean | [boolean, HSEventTapEvent[]] | undefined, listenOnly?: boolean): HSEventTap | null;
 
     /**
      * Stop and remove a previously created watcher
@@ -5196,10 +5217,10 @@ declare class HSEventTap {
 
     /**
      * Replace the callback function
-     * @param callback A function called for each matching event. Return false to consume (suppress) the event; return anything else to pass it through.
+     * @param callback A function called for each matching event. Return false to consume (suppress) the event; return anything else to pass it through. To also post events, return `[decision, events]`: the events skip this tap, and enter the event stream ahead of the one being handled. Listen-only taps can post events too, but ignore `decision`, and their events arrive just after the handled one.
      * @returns This tap, for chaining
      */
-    setCallback(callback: (event: HSEventTapEvent) => boolean | undefined): HSEventTap;
+    setCallback(callback: (event: HSEventTapEvent) => boolean | [boolean, HSEventTapEvent[]] | undefined): HSEventTap;
 
     /**
      * Whether this tap is currently active
